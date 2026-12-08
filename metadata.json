@@ -1,0 +1,6 @@
+{
+  "name": "AirDesk",
+  "description": "End-to-end encrypted wireless phone control, low-latency screen mirroring, clipboard sync, call handling, and offline-first file transfer from your laptop.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
