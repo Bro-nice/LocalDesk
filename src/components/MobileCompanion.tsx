@@ -758,6 +758,126 @@ export const MobileCompanion: React.FC<MobileCompanionProps> = ({
               </div>
             </section>
 
+            {/* Always-Visible Live Laptop Touchpad */}
+            <section className="rounded-2xl border border-teal-500/35 bg-white dark:bg-[#12191C] p-4 space-y-2.5">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-semibold text-slate-900 dark:text-white flex items-center gap-1.5">
+                  <MousePointer className="w-4 h-4 text-teal-600 dark:text-teal-400" />
+                  Live Laptop Touchpad
+                </span>
+                <span className={`text-[11px] font-medium ${bridge.stage === 'connected' ? 'text-teal-600 dark:text-teal-400' : 'text-amber-500'}`}>
+                  {bridge.stage === 'connected' ? 'Live · Drag & Tap' : 'Connect to steer'}
+                </span>
+              </div>
+              <div
+                role="application"
+                aria-label="Quick Laptop Cursor Touchpad"
+                className="relative h-44 w-full rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 overflow-hidden select-none touch-none"
+                onPointerDown={(e) => {
+                  e.currentTarget.setPointerCapture(e.pointerId);
+                  trackpadLastRef.current = {
+                    x: e.clientX,
+                    y: e.clientY,
+                    moved: false,
+                    ts: performance.now(),
+                  };
+                }}
+                onPointerMove={(e) => {
+                  const last = trackpadLastRef.current;
+                  if (!last) return;
+                  const dx = Math.round((e.clientX - last.x) * 2.1);
+                  const dy = Math.round((e.clientY - last.y) * 2.1);
+                  if (Math.abs(dx) < 2 && Math.abs(dy) < 2) return;
+                  last.moved = true;
+                  const now = performance.now();
+                  if (now - last.ts < 22) return;
+                  last.x = e.clientX;
+                  last.y = e.clientY;
+                  last.ts = now;
+                  void bridge.sendEvent(
+                    { kind: 'desktop:input', action: 'delta_move', dx, dy },
+                    { queueIfOffline: false }
+                  );
+                }}
+                onPointerUp={() => {
+                  const last = trackpadLastRef.current;
+                  trackpadLastRef.current = null;
+                  if (last && !last.moved) {
+                    void bridge.sendEvent(
+                      { kind: 'desktop:input', action: 'click', button: 'left' },
+                      { queueIfOffline: false }
+                    );
+                  }
+                }}
+              >
+                <div className="pointer-events-none absolute inset-0 grid grid-cols-4 grid-rows-3 opacity-30">
+                  <div className="border-r border-b border-slate-300 dark:border-slate-700" />
+                  <div className="border-r border-b border-slate-300 dark:border-slate-700" />
+                  <div className="border-r border-b border-slate-300 dark:border-slate-700" />
+                  <div className="border-b border-slate-300 dark:border-slate-700" />
+                  <div className="border-r border-b border-slate-300 dark:border-slate-700" />
+                  <div className="border-r border-b border-slate-300 dark:border-slate-700" />
+                  <div className="border-r border-b border-slate-300 dark:border-slate-700" />
+                  <div className="border-b border-slate-300 dark:border-slate-700" />
+                  <div className="border-r border-slate-300 dark:border-slate-700" />
+                  <div className="border-r border-slate-300 dark:border-slate-700" />
+                  <div className="border-r border-slate-300 dark:border-slate-700" />
+                  <div />
+                </div>
+                {bridge.remoteCursor?.visible ? (
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute z-10 transition-transform duration-75"
+                    style={{
+                      left: `${bridge.remoteCursor.x * 100}%`,
+                      top: `${bridge.remoteCursor.y * 100}%`,
+                      transform: 'translate(-4px, -4px)',
+                    }}
+                  >
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" className="drop-shadow">
+                      <path
+                        d="M5 3L19 12L12.5 13.5L9.5 20L5 3Z"
+                        fill="#0D9488"
+                        stroke="#FFFFFF"
+                        strokeWidth="1.8"
+                        strokeLinejoin="round"
+                      />
+                    </svg>
+                  </div>
+                ) : (
+                  <div className="pointer-events-none absolute inset-0 flex items-center justify-center text-xs text-slate-400">
+                    Slide finger to move desktop cursor
+                  </div>
+                )}
+              </div>
+              <div className="grid grid-cols-2 gap-2 text-xs">
+                <button
+                  type="button"
+                  onClick={() =>
+                    void bridge.sendEvent(
+                      { kind: 'desktop:input', action: 'click', button: 'left' },
+                      { queueIfOffline: false }
+                    )
+                  }
+                  className="min-h-[42px] rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 font-medium active:bg-teal-600/20"
+                >
+                  Left Click
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    void bridge.sendEvent(
+                      { kind: 'desktop:input', action: 'click', button: 'right' },
+                      { queueIfOffline: false }
+                    )
+                  }
+                  className="min-h-[42px] rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 font-medium active:bg-teal-600/20"
+                >
+                  Right Click
+                </button>
+              </div>
+            </section>
+
             {/* Quick Launch Shortcuts */}
             <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#12191C] p-4 space-y-2.5">
               <div className="text-xs font-semibold text-slate-700 dark:text-slate-200">
@@ -1164,6 +1284,27 @@ export const MobileCompanion: React.FC<MobileCompanionProps> = ({
                       className="w-full max-h-64 object-contain bg-black pointer-events-none"
                     />
                   ) : null}
+                  {bridge.remoteCursor?.visible && (
+                    <div
+                      aria-hidden="true"
+                      className="pointer-events-none absolute z-20 transition-transform duration-75"
+                      style={{
+                        left: `${bridge.remoteCursor.x * 100}%`,
+                        top: `${bridge.remoteCursor.y * 100}%`,
+                        transform: 'translate(-2px, -2px)',
+                      }}
+                    >
+                      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" className="drop-shadow-md">
+                        <path
+                          d="M5 3L19 12L12.5 13.5L9.5 20L5 3Z"
+                          fill="#14B8A6"
+                          stroke="#FFFFFF"
+                          strokeWidth="1.8"
+                          strokeLinejoin="round"
+                        />
+                      </svg>
+                    </div>
+                  )}
                   {(bridge.whiteboardStrokes.length > 0 ||
                     activeReverseStroke ||
                     bridge.laserPoints.length > 0) && (
@@ -1327,8 +1468,7 @@ export const MobileCompanion: React.FC<MobileCompanionProps> = ({
             ) : null}
 
             {/* Direct Device Communication & Laptop Control Hub */}
-            {bridge.stage === 'connected' && (
-              <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#12191C] p-4 space-y-4">
+            <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#12191C] p-4 space-y-4">
                 <div className="flex items-center justify-between gap-2 text-xs">
                   <span className="font-semibold flex items-center gap-1.5 text-slate-900 dark:text-white">
                     <Send className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />
@@ -1430,121 +1570,129 @@ export const MobileCompanion: React.FC<MobileCompanionProps> = ({
                   </button>
                 </form>
 
-                {/* Instant Keyboard Actions for Laptop Screen */}
-                <div className="space-y-2 pt-2 border-t border-slate-100 dark:border-slate-800">
-                  <div className="grid grid-cols-4 gap-1.5 text-[11px] font-medium">
-                    {(
-                      [
-                        { key: 'enter', label: 'Enter' },
-                        { key: 'space', label: 'Space' },
-                        { key: 'escape', label: 'Esc' },
-                        { key: 'tab', label: 'Tab' },
-                      ] as const
-                    ).map((btn) => (
-                      <button
-                        key={btn.key}
-                        type="button"
-                        onClick={() =>
-                          void bridge.sendEvent(
-                            { kind: 'desktop:input', action: 'key', key: btn.key },
-                            { queueIfOffline: false }
-                          )
-                        }
-                        className="min-h-[38px] rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 hover:border-teal-500"
-                      >
-                        {btn.label}
-                      </button>
-                    ))}
+                {/* Live Touchpad Surface synced with Desktop Cursor */}
+                <div className="space-y-2.5 pt-2 border-t border-slate-100 dark:border-slate-800">
+                  <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
+                    <span className="font-medium text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+                      <MousePointer className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />
+                      Live Laptop Touchpad
+                    </span>
+                    <span>Drag to move · Tap to click</span>
                   </div>
 
-                  <div className="grid grid-cols-3 gap-1.5 text-xs">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        void bridge.sendEvent({ kind: 'desktop:input', action: 'key', key: 'arrow_left' })
+                  <div
+                    role="application"
+                    aria-label="Laptop Cursor Touchpad"
+                    className="relative h-48 w-full rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 overflow-hidden select-none touch-none"
+                    onPointerDown={(e) => {
+                      e.currentTarget.setPointerCapture(e.pointerId);
+                      trackpadLastRef.current = {
+                        x: e.clientX,
+                        y: e.clientY,
+                        moved: false,
+                        ts: performance.now(),
+                      };
+                    }}
+                    onPointerMove={(e) => {
+                      const last = trackpadLastRef.current;
+                      if (!last) return;
+                      const dx = Math.round((e.clientX - last.x) * 2.1);
+                      const dy = Math.round((e.clientY - last.y) * 2.1);
+                      if (Math.abs(dx) < 2 && Math.abs(dy) < 2) return;
+                      last.moved = true;
+                      const now = performance.now();
+                      if (now - last.ts < 22) return;
+                      last.x = e.clientX;
+                      last.y = e.clientY;
+                      last.ts = now;
+                      void bridge.sendEvent(
+                        { kind: 'desktop:input', action: 'delta_move', dx, dy },
+                        { queueIfOffline: false }
+                      );
+                    }}
+                    onPointerUp={() => {
+                      const last = trackpadLastRef.current;
+                      trackpadLastRef.current = null;
+                      if (last && !last.moved) {
+                        void bridge.sendEvent(
+                          { kind: 'desktop:input', action: 'click', button: 'left' },
+                          { queueIfOffline: false }
+                        );
                       }
-                      className="min-h-[40px] rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex items-center justify-center gap-1"
-                    >
-                      <ChevronLeft className="w-3.5 h-3.5" />
-                      Prev Slide
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        void bridge.sendEvent({ kind: 'desktop:input', action: 'key', key: 'media_play_pause' })
-                      }
-                      className="min-h-[40px] rounded-xl bg-teal-600 text-white flex items-center justify-center gap-1 font-medium"
-                    >
-                      <Play className="w-3.5 h-3.5" />
-                      Play/Pause
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        void bridge.sendEvent({ kind: 'desktop:input', action: 'key', key: 'arrow_right' })
-                      }
-                      className="min-h-[40px] rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex items-center justify-center gap-1"
-                    >
-                      Next Slide
-                      <ChevronRight className="w-3.5 h-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        void bridge.sendEvent({ kind: 'desktop:input', action: 'key', key: 'media_prev' })
-                      }
-                      className="min-h-[38px] rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex items-center justify-center gap-1"
-                    >
-                      <SkipBack className="w-3.5 h-3.5" />
-                      Prev
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        void bridge.sendEvent({ kind: 'desktop:input', action: 'key', key: 'vol_mute' })
-                      }
-                      className="min-h-[38px] rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex items-center justify-center gap-1"
-                    >
-                      <VolumeX className="w-3.5 h-3.5" />
-                      Mute
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        void bridge.sendEvent({ kind: 'desktop:input', action: 'key', key: 'media_next' })
-                      }
-                      className="min-h-[38px] rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex items-center justify-center gap-1"
-                    >
-                      Next
-                      <SkipForward className="w-3.5 h-3.5" />
-                    </button>
+                    }}
+                  >
+                    {/* Subtle tracking grid */}
+                    <div className="pointer-events-none absolute inset-0 grid grid-cols-4 grid-rows-3 opacity-35">
+                      <div className="border-r border-b border-slate-300 dark:border-slate-700" />
+                      <div className="border-r border-b border-slate-300 dark:border-slate-700" />
+                      <div className="border-r border-b border-slate-300 dark:border-slate-700" />
+                      <div className="border-b border-slate-300 dark:border-slate-700" />
+                      <div className="border-r border-b border-slate-300 dark:border-slate-700" />
+                      <div className="border-r border-b border-slate-300 dark:border-slate-700" />
+                      <div className="border-r border-b border-slate-300 dark:border-slate-700" />
+                      <div className="border-b border-slate-300 dark:border-slate-700" />
+                      <div className="border-r border-slate-300 dark:border-slate-700" />
+                      <div className="border-r border-slate-300 dark:border-slate-700" />
+                      <div className="border-r border-slate-300 dark:border-slate-700" />
+                      <div />
+                    </div>
+
+                    {/* Live mirrored Desktop Cursor dot */}
+                    {bridge.remoteCursor?.visible ? (
+                      <div
+                        aria-hidden="true"
+                        className="pointer-events-none absolute z-10 transition-transform duration-75"
+                        style={{
+                          left: `${bridge.remoteCursor.x * 100}%`,
+                          top: `${bridge.remoteCursor.y * 100}%`,
+                          transform: 'translate(-4px, -4px)',
+                        }}
+                      >
+                        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" className="drop-shadow">
+                          <path
+                            d="M5 3L19 12L12.5 13.5L9.5 20L5 3Z"
+                            fill="#0D9488"
+                            stroke="#FFFFFF"
+                            strokeWidth="1.8"
+                            strokeLinejoin="round"
+                          />
+                        </svg>
+                      </div>
+                    ) : (
+                      <div className="pointer-events-none absolute inset-0 flex items-center justify-center text-xs text-slate-400">
+                        Slide finger to move desktop cursor
+                      </div>
+                    )}
                   </div>
 
                   <div className="grid grid-cols-2 gap-2 text-xs">
                     <button
                       type="button"
                       onClick={() =>
-                        void bridge.sendEvent({ kind: 'desktop:input', action: 'key', key: 'vol_down' })
+                        void bridge.sendEvent(
+                          { kind: 'desktop:input', action: 'click', button: 'left' },
+                          { queueIfOffline: false }
+                        )
                       }
-                      className="min-h-[38px] rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex items-center justify-center gap-1.5"
+                      className="min-h-[42px] rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 font-medium active:bg-teal-600/20"
                     >
-                      <Volume1 className="w-3.5 h-3.5" />
-                      Volume -
+                      Left Click
                     </button>
                     <button
                       type="button"
                       onClick={() =>
-                        void bridge.sendEvent({ kind: 'desktop:input', action: 'key', key: 'vol_up' })
+                        void bridge.sendEvent(
+                          { kind: 'desktop:input', action: 'click', button: 'right' },
+                          { queueIfOffline: false }
+                        )
                       }
-                      className="min-h-[38px] rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex items-center justify-center gap-1.5"
+                      className="min-h-[42px] rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 font-medium active:bg-teal-600/20"
                     >
-                      <Volume2 className="w-3.5 h-3.5" />
-                      Volume +
+                      Right Click
                     </button>
                   </div>
                 </div>
               </section>
-            )}
 
             {bridge.privacyCurtain && (
               <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-black text-white p-6 text-center space-y-3">

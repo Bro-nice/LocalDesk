@@ -898,7 +898,14 @@ export const GamesArcade: React.FC<GamesArcadeProps> = ({
         else if (action === 'right') m.cursor = (m.cursor + 1) % 16;
         else if (action === 'up') m.cursor = (m.cursor + 12) % 16;
         else if (action === 'down') m.cursor = (m.cursor + 4) % 16;
-        else if (action === 'action' || action === 'drop') flipMemoryCard(m.cursor);
+        else if (action === 'action' || action === 'drop') {
+          if (typeof value === 'number' && value >= 0 && value < 16) {
+            m.cursor = value;
+            flipMemoryCard(value);
+          } else {
+            flipMemoryCard(m.cursor);
+          }
+        }
       }
     },
     [emitSnapshot, flipMemoryCard, level, lockTetrisPiece, move2048, resetGame, score, tetrisCollides]

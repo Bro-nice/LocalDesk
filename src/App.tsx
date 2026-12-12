@@ -199,6 +199,14 @@ export default function App() {
   const [connectPassInput, setConnectPassInput] = useState('');
   const [connectPasswordHash, setConnectPasswordHash] = useState<string | undefined>(undefined);
   const [codeRegenerated, setCodeRegenerated] = useState(false);
+  const [phoneCursor, setPhoneCursor] = useState<{
+    x: number;
+    y: number;
+    visible: boolean;
+    clickedAt: number;
+  }>({ x: 0.5, y: 0.5, visible: false, clickedAt: 0 });
+  const phoneCursorPosRef = useRef<{ x: number; y: number }>({ x: 0.5, y: 0.5 });
+  const phoneCursorHideTimerRef = useRef<number | null>(null);
   const [desktopOs, setDesktopOs] = useState<DesktopPlatform>(() => detectDesktopOs());
   const [deviceName, setDeviceName] = useState<string>(() => {
     const os = detectDesktopOs();
@@ -340,6 +348,35 @@ export default function App() {
     } else if (event.kind === 'smartview:connect_request') {
       setSmartViewPromptFrom(event.deviceName ?? 'Phone');
     } else if (event.kind === 'desktop:input') {
+      const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
+      const vh = typeof window !== 'undefined' ? window.innerHeight : 720;
+      if (event.action === 'delta_move' && (event.dx || event.dy)) {
+        const nextX = Math.max(0.005, Math.min(0.995, phoneCursorPosRef.current.x + (event.dx || 0) / Math.max(320, vw)));
+        const nextY = Math.max(0.005, Math.min(0.995, phoneCursorPosRef.current.y + (event.dy || 0) / Math.max(320, vh)));
+        phoneCursorPosRef.current = { x: nextX, y: nextY };
+        setPhoneCursor((prev) => ({ ...prev, x: nextX, y: nextY, visible: true }));
+        if (phoneCursorHideTimerRef.current) window.clearTimeout(phoneCursorHideTimerRef.current);
+        phoneCursorHideTimerRef.current = window.setTimeout(() => {
+          setPhoneCursor((prev) => ({ ...prev, visible: false }));
+        }, 4000);
+      } else if (event.action === 'move' && typeof event.x === 'number' && typeof event.y === 'number') {
+        const nextX = Math.max(0.005, Math.min(0.995, event.x));
+        const nextY = Math.max(0.005, Math.min(0.995, event.y));
+        phoneCursorPosRef.current = { x: nextX, y: nextY };
+        setPhoneCursor((prev) => ({ ...prev, x: nextX, y: nextY, visible: true }));
+      } else if (event.action === 'click') {
+        const cx = (typeof event.x === 'number' ? event.x : phoneCursorPosRef.current.x) * vw;
+        const cy = (typeof event.y === 'number' ? event.y : phoneCursorPosRef.current.y) * vh;
+        setPhoneCursor((prev) => ({ ...prev, x: cx / vw, y: cy / vh, visible: true, clickedAt: Date.now() }));
+        if (event.button !== 'right' && typeof document !== 'undefined') {
+          const target = document.elementFromPoint(cx, cy) as HTMLElement | null;
+          if (target) {
+            target.click();
+          }
+        }
+      } else if (event.action === 'scroll' && typeof event.deltaY === 'number') {
+        window.scrollBy({ top: event.deltaY, behavior: 'auto' });
+      }
       if (allowDesktopControlRef.current) {
         void sendDesktopInputRef.current({
           action: event.action,
@@ -579,6 +616,19 @@ export default function App() {
   const downloadAppUrl = `${baseAppUrl}/?autoinstall=1`;
 
   const isPaired = bridge.stage === 'connected' || adb.streaming;
+
+  // Broadcast desktop mouse position live to the paired phone
+  useEffect(() => {
+    if (viewMode !== 'desktop' || bridge.stage !== 'connected') return;
+    const onPointerMove = (e: PointerEvent) => {
+      if (e.pointerType !== 'mouse' && e.pointerType !== 'pen') return;
+      const nx = e.clientX / Math.max(1, window.innerWidth);
+      const ny = e.clientY / Math.max(1, window.innerHeight);
+      bridge.sendCursor(nx, ny, true);
+    };
+    window.addEventListener('pointermove', onPointerMove, { passive: true });
+    return () => window.removeEventListener('pointermove', onPointerMove);
+  }, [bridge.sendCursor, bridge.stage, viewMode]);
 
   if (viewMode === 'mobile') {
     return (
@@ -2105,6 +2155,38 @@ export default function App() {
           }
         }}
       />
+
+      {/* Live Phone Remote Cursor Overlay */}
+      {phoneCursor.visible && (
+        <div
+          aria-hidden="true"
+          className="fixed z-[100] pointer-events-none transition-transform duration-75"
+          style={{
+            left: `${phoneCursor.x * 100}%`,
+            top: `${phoneCursor.y * 100}%`,
+            transform: 'translate(-2px, -2px)',
+          }}
+        >
+          {Date.now() - phoneCursor.clickedAt < 380 && (
+            <span className="absolute -left-3 -top-3 w-7 h-7 rounded-full border-2 border-teal-400 animate-ping" />
+          )}
+          <svg
+            width="24"
+            height="24"
+            viewBox="0 0 24 24"
+            fill="none"
+            className="drop-shadow-lg"
+          >
+            <path
+              d="M5 3L19 12L12.5 13.5L9.5 20L5 3Z"
+              fill="#0D9488"
+              stroke="#FFFFFF"
+              strokeWidth="1.8"
+              strokeLinejoin="round"
+            />
+          </svg>
+        </div>
+      )}
     </div>
   );
 }

@@ -187,6 +187,13 @@ export function useBridgeClient({
   const [remoteSelectedGame, setRemoteSelectedGame] = useState<ArcadeGameId | null>(null);
   const gameInputListenersRef = useRef<Set<(input: ArcadeGameInput) => void>>(new Set());
   const gameSeqRef = useRef<number>(0);
+  const lastCursorOutRef = useRef<number>(0);
+  const [remoteCursor, setRemoteCursor] = useState<{
+    x: number;
+    y: number;
+    visible: boolean;
+    updatedAt: number;
+  } | null>(null);
   const [ringingAlert, setRingingAlert] = useState<{ fromDevice: string; startedAt: number } | null>(null);
   const [pendingOpenUrl, setPendingOpenUrl] = useState<{ url: string; fromDevice: string } | null>(null);
   const [videoQuality, setVideoQualityState] = useState<VideoQualityPreset>('auto');
@@ -559,6 +566,16 @@ export function useBridgeClient({
 
         case 'game:state': {
           setRemoteGameState(event.state);
+          break;
+        }
+
+        case 'input:cursor': {
+          setRemoteCursor({
+            x: Math.max(0, Math.min(1, event.x)),
+            y: Math.max(0, Math.min(1, event.y)),
+            visible: event.visible,
+            updatedAt: Date.now(),
+          });
           break;
         }
 
@@ -2332,6 +2349,24 @@ export function useBridgeClient({
     };
   }, []);
 
+  const sendCursor = useCallback(
+    (x: number, y: number, visible = true) => {
+      const now = performance.now();
+      if (visible && now - lastCursorOutRef.current < 40) return;
+      lastCursorOutRef.current = now;
+      void sendEvent(
+        {
+          kind: 'input:cursor',
+          x: Math.max(0, Math.min(1, x)),
+          y: Math.max(0, Math.min(1, y)),
+          visible,
+        },
+        { queueIfOffline: false }
+      );
+    },
+    [sendEvent]
+  );
+
   const sendDeviceRing = useCallback(
     async (active: boolean) => {
       if (!active) {
@@ -2625,6 +2660,8 @@ export function useBridgeClient({
     sendGameInput,
     sendGameState,
     subscribeGameInput,
+    remoteCursor,
+    sendCursor,
     ringingAlert,
     sendDeviceRing,
     dismissRingAlert,
