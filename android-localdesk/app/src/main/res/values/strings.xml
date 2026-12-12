@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="accessibility_service_desc">Allows your paired LocalDesk computer to tap, swipe, and press Back/Home during an active screen-share session you approved.</string>
+</resources>

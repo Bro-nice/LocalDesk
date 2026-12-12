@@ -1,0 +1,15 @@
+[package]
+name = "localdesk"
+version = "1.0.0"
+edition = "2021"
+description = "LocalDesk: E2EE device-to-device screen mirroring, Bluetooth/ADB remote control, and local file drop server in Rust + standalone HTML5."
+
+[dependencies]
+axum = { version = "0.7", features = ["ws", "macros"] }
+bytes = "1.8"
+futures-util = "0.3"
+local-ip-address = "0.6"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tokio = { version = "1.40", features = ["full"] }
+tower-http = { version = "0.6", features = ["cors"] }

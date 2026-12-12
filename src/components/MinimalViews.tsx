@@ -6,10 +6,13 @@ import {
   Clipboard,
   Copy,
   Download,
+  ExternalLink,
+  Eye,
   FileText,
   Folder,
   FolderOpen,
   Hash,
+  Image as ImageIcon,
   Mic,
   MicOff,
   Phone,
@@ -17,6 +20,7 @@ import {
   PhoneIncoming,
   PhoneOff,
   RefreshCw,
+  Search,
   Send,
   ShieldCheck,
   Trash2,
@@ -86,8 +90,13 @@ export const FilesView: React.FC<FilesViewProps> = ({
   const adbUploadRef = useRef<HTMLInputElement | null>(null);
   const [dragging, setDragging] = useState(false);
   const [fileFilter, setFileFilter] = useState<'all' | 'images' | 'videos' | 'docs'>('all');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [previewFile, setPreviewFile] = useState<FileTransferItem | null>(null);
 
   const filteredTransfers = fileTransfers.filter((f) => {
+    if (searchQuery.trim() && !f.name.toLowerCase().includes(searchQuery.trim().toLowerCase())) {
+      return false;
+    }
     if (fileFilter === 'all') return true;
     if (fileFilter === 'images') return f.mimeType.startsWith('image/');
     if (fileFilter === 'videos') return f.mimeType.startsWith('video/') || f.mimeType.startsWith('audio/');
@@ -99,6 +108,15 @@ export const FilesView: React.FC<FilesViewProps> = ({
       onListAdbFiles(adbPath);
     }
   }, [adbConnected]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    if (!previewFile) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setPreviewFile(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [previewFile]);
 
   const goParent = () => {
     if (!onListAdbFiles) return;
@@ -217,28 +235,40 @@ export const FilesView: React.FC<FilesViewProps> = ({
                   </button>
                 )}
               </div>
-              <div className="flex items-center gap-1 p-0.5 rounded-lg bg-slate-200/70 dark:bg-slate-900">
-                {(
-                  [
-                    { id: 'all', label: 'All' },
-                    { id: 'images', label: 'Images' },
-                    { id: 'videos', label: 'Media' },
-                    { id: 'docs', label: 'Docs' },
-                  ] as const
-                ).map((tab) => (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    onClick={() => setFileFilter(tab.id)}
-                    className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors whitespace-nowrap ${
-                      fileFilter === tab.id
-                        ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-xs'
-                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-                    }`}
-                  >
-                    {tab.label}
-                  </button>
-                ))}
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="Filter files..."
+                    className="w-36 pl-7 pr-2.5 py-1 text-[11px] rounded-lg bg-white dark:bg-[#12191C] border border-slate-200 dark:border-slate-800 focus:outline-none focus:border-teal-500"
+                  />
+                </div>
+                <div className="flex items-center gap-1 p-0.5 rounded-lg bg-slate-200/70 dark:bg-slate-900">
+                  {(
+                    [
+                      { id: 'all', label: 'All' },
+                      { id: 'images', label: 'Images' },
+                      { id: 'videos', label: 'Media' },
+                      { id: 'docs', label: 'Docs' },
+                    ] as const
+                  ).map((tab) => (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => setFileFilter(tab.id)}
+                      className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors whitespace-nowrap ${
+                        fileFilter === tab.id
+                          ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-xs'
+                          : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                      }`}
+                    >
+                      {tab.label}
+                    </button>
+                  ))}
+                </div>
               </div>
             </div>
             {filteredTransfers.length === 0 ? (
@@ -272,6 +302,20 @@ export const FilesView: React.FC<FilesViewProps> = ({
                         </div>
                       </div>
                       <div className="flex items-center gap-1 shrink-0">
+                        {file.blobUrl &&
+                          (file.mimeType.startsWith('image/') ||
+                            file.mimeType.startsWith('video/') ||
+                            file.mimeType.startsWith('audio/')) && (
+                            <button
+                              type="button"
+                              onClick={() => setPreviewFile(file)}
+                              className="p-2 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-teal-600 dark:text-teal-400"
+                              title="Preview File"
+                              aria-label="Preview File"
+                            >
+                              <Eye className="w-4 h-4" />
+                            </button>
+                          )}
                         {file.blobUrl && (
                           <a
                             href={file.blobUrl}
@@ -437,6 +481,59 @@ export const FilesView: React.FC<FilesViewProps> = ({
           </div>
         )}
       </div>
+      {previewFile && previewFile.blobUrl && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Preview ${previewFile.name}`}
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setPreviewFile(null);
+          }}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4"
+        >
+          <div className="w-full max-w-2xl rounded-2xl border border-slate-800 bg-[#12191C] text-white overflow-hidden shadow-2xl">
+            <div className="px-4 py-3 border-b border-slate-800 flex items-center justify-between gap-3">
+              <span className="text-xs font-medium truncate">{previewFile.name}</span>
+              <div className="flex items-center gap-2 shrink-0">
+                <a
+                  href={previewFile.blobUrl}
+                  download={previewFile.name}
+                  className="px-3 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-500 text-white text-xs font-medium inline-flex items-center gap-1.5"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  Save
+                </a>
+                <button
+                  type="button"
+                  onClick={() => setPreviewFile(null)}
+                  className="p-1.5 rounded-lg text-slate-400 hover:text-white"
+                  aria-label="Close Preview"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+            <div className="p-4 flex items-center justify-center bg-black max-h-[75vh] overflow-auto">
+              {previewFile.mimeType.startsWith('image/') ? (
+                <img
+                  src={previewFile.blobUrl}
+                  alt={previewFile.name}
+                  className="max-h-[68vh] w-auto object-contain rounded-lg"
+                />
+              ) : previewFile.mimeType.startsWith('video/') ? (
+                <video
+                  src={previewFile.blobUrl}
+                  controls
+                  autoPlay
+                  className="max-h-[68vh] w-full rounded-lg"
+                />
+              ) : (
+                <audio src={previewFile.blobUrl} controls autoPlay className="w-full" />
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
@@ -446,8 +543,41 @@ interface ClipboardViewProps {
   autoClipboardSync: boolean;
   onToggleAutoClipboard: () => void;
   onSendClipboard: (text: string) => Promise<void>;
+  onSendClipboardImage?: (dataUrl: string, mimeType: string, caption?: string) => Promise<void>;
+  onSendOpenUrl?: (url: string) => Promise<boolean>;
   onDeleteClipboardItem?: (id: string) => Promise<void>;
   onClearClipboard?: () => Promise<void>;
+}
+
+function readBlobAsResizedDataUrl(blob: Blob): Promise<{ dataUrl: string; mimeType: string }> {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(blob);
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const maxSide = 1280;
+        const scale = Math.min(1, maxSide / Math.max(img.width, img.height));
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(img.width * scale));
+        canvas.height = Math.max(1, Math.round(img.height * scale));
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          reject(new Error('No canvas context'));
+          return;
+        }
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        const mimeType = 'image/jpeg';
+        resolve({ dataUrl: canvas.toDataURL(mimeType, 0.85), mimeType });
+      } finally {
+        URL.revokeObjectURL(url);
+      }
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      reject(new Error('Invalid image'));
+    };
+    img.src = url;
+  });
 }
 
 export const ClipboardView: React.FC<ClipboardViewProps> = ({
@@ -455,11 +585,23 @@ export const ClipboardView: React.FC<ClipboardViewProps> = ({
   autoClipboardSync,
   onToggleAutoClipboard,
   onSendClipboard,
+  onSendClipboardImage,
+  onSendOpenUrl,
   onDeleteClipboardItem,
   onClearClipboard,
 }) => {
   const [draft, setDraft] = useState('');
+  const [urlDraft, setUrlDraft] = useState('');
+  const [urlSentBanner, setUrlSentBanner] = useState<string | null>(null);
+  const [searchQuery, setSearchQuery] = useState('');
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const imgInputRef = useRef<HTMLInputElement | null>(null);
+
+  const visibleClipboard = clipboardHistory.filter((item) =>
+    !searchQuery.trim()
+      ? true
+      : item.text.toLowerCase().includes(searchQuery.trim().toLowerCase())
+  );
 
   const handleCopy = async (text: string, id: string) => {
     try {
@@ -471,15 +613,62 @@ export const ClipboardView: React.FC<ClipboardViewProps> = ({
     }
   };
 
+  const handleCopyImage = async (dataUrl: string, id: string) => {
+    try {
+      const res = await fetch(dataUrl);
+      const blob = await res.blob();
+      const pngBlob =
+        blob.type === 'image/png'
+          ? blob
+          : await new Promise<Blob>((resolve) => {
+              const img = new Image();
+              img.onload = () => {
+                const c = document.createElement('canvas');
+                c.width = img.width;
+                c.height = img.height;
+                c.getContext('2d')?.drawImage(img, 0, 0);
+                c.toBlob((b) => resolve(b || blob), 'image/png');
+              };
+              img.src = dataUrl;
+            });
+      await navigator.clipboard.write([new window.ClipboardItem({ 'image/png': pngBlob })]);
+      setCopiedId(id);
+      setTimeout(() => setCopiedId((c) => (c === id ? null : c)), 1500);
+    } catch {
+      // Fallback: ignored if browser lacks ClipboardItem image write
+    }
+  };
+
+  const handlePasteClipboard = async () => {
+    try {
+      if (navigator.clipboard?.read && onSendClipboardImage) {
+        const items = await navigator.clipboard.read();
+        for (const item of items) {
+          const imgType = item.types.find((t) => t.startsWith('image/'));
+          if (imgType) {
+            const blob = await item.getType(imgType);
+            const { dataUrl, mimeType } = await readBlobAsResizedDataUrl(blob);
+            await onSendClipboardImage(dataUrl, mimeType, 'Pasted Screenshot');
+            return;
+          }
+        }
+      }
+      const text = await navigator.clipboard.readText();
+      if (text) await onSendClipboard(text);
+    } catch {
+      // Ignore permission error
+    }
+  };
+
   return (
     <div className="max-w-2xl w-full mx-auto space-y-6">
       <div className="flex items-center justify-between gap-4">
         <div>
           <h1 className="text-xl font-display font-semibold text-slate-900 dark:text-white">
-            Remote Clipboard
+            Remote Clipboard &amp; URL Handoff
           </h1>
           <p className="text-sm text-slate-500 dark:text-slate-400 mt-0.5">
-            Instant encrypted text mirroring between laptop and phone.
+            Instant encrypted text, screenshot, and link mirroring between laptop and phone.
           </p>
         </div>
         <button
@@ -496,21 +685,42 @@ export const ClipboardView: React.FC<ClipboardViewProps> = ({
       </div>
 
       <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#12191C] p-5 space-y-3">
-        <button
-          type="button"
-          onClick={async () => {
-            try {
-              const text = await navigator.clipboard.readText();
-              if (text) await onSendClipboard(text);
-            } catch {
-              // Ignore
-            }
-          }}
-          className="w-full py-2.5 px-4 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-medium flex items-center justify-center gap-2 transition-colors"
-        >
-          <Clipboard className="w-4 h-4 text-teal-600 dark:text-teal-400" />
-          Push Current Laptop Clipboard to Phone
-        </button>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+          <button
+            type="button"
+            onClick={() => void handlePasteClipboard()}
+            className="w-full py-2.5 px-4 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-medium flex items-center justify-center gap-2 transition-colors"
+          >
+            <Clipboard className="w-4 h-4 text-teal-600 dark:text-teal-400" />
+            Push Clipboard Text / Image
+          </button>
+          {onSendClipboardImage && (
+            <>
+              <button
+                type="button"
+                onClick={() => imgInputRef.current?.click()}
+                className="w-full py-2.5 px-4 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-medium flex items-center justify-center gap-2 transition-colors"
+              >
+                <ImageIcon className="w-4 h-4 text-teal-600 dark:text-teal-400" />
+                Send Image / Screenshot
+              </button>
+              <input
+                ref={imgInputRef}
+                type="file"
+                accept="image/*"
+                className="hidden"
+                onChange={async (e) => {
+                  const file = e.target.files?.[0];
+                  if (file && onSendClipboardImage) {
+                    const { dataUrl, mimeType } = await readBlobAsResizedDataUrl(file);
+                    await onSendClipboardImage(dataUrl, mimeType, file.name);
+                  }
+                  e.target.value = '';
+                }}
+              />
+            </>
+          )}
+        </div>
 
         <form
           onSubmit={(e) => {
@@ -525,7 +735,20 @@ export const ClipboardView: React.FC<ClipboardViewProps> = ({
             type="text"
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
-            placeholder="Type or paste text to send directly to phone..."
+            onPaste={async (e) => {
+              if (!onSendClipboardImage) return;
+              const items = Array.from(e.clipboardData.items || []);
+              const imgItem = items.find((it) => it.type.startsWith('image/'));
+              if (imgItem) {
+                const file = imgItem.getAsFile();
+                if (file) {
+                  e.preventDefault();
+                  const { dataUrl, mimeType } = await readBlobAsResizedDataUrl(file);
+                  await onSendClipboardImage(dataUrl, mimeType, 'Pasted Screenshot');
+                }
+              }
+            }}
+            placeholder="Type or paste text / Ctrl+V screenshot..."
             className="flex-1 px-3.5 py-2.5 text-sm rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 focus:outline-none focus:border-teal-500"
           />
           <button
@@ -536,80 +759,179 @@ export const ClipboardView: React.FC<ClipboardViewProps> = ({
             Send
           </button>
         </form>
+
+        {onSendOpenUrl && (
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (!urlDraft.trim()) return;
+              const ok = await onSendOpenUrl(urlDraft.trim());
+              if (ok) {
+                setUrlSentBanner(urlDraft.trim());
+                setUrlDraft('');
+                setTimeout(() => setUrlSentBanner(null), 2200);
+              }
+            }}
+            className="flex items-center gap-2 pt-2 border-t border-slate-100 dark:border-slate-800"
+          >
+            <input
+              type="text"
+              value={urlDraft}
+              onChange={(e) => setUrlDraft(e.target.value)}
+              placeholder="Send link to open on phone (https://...)"
+              className="flex-1 px-3 py-2 text-xs rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 focus:outline-none focus:border-teal-500"
+            />
+            <button
+              type="submit"
+              className="px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 hover:border-teal-500 text-xs font-medium flex items-center gap-1.5 whitespace-nowrap"
+            >
+              <ExternalLink className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />
+              {urlSentBanner ? 'Sent!' : 'Open on Phone'}
+            </button>
+          </form>
+        )}
       </div>
 
       <div className="space-y-2.5">
-        <div className="flex items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="text-xs font-medium text-slate-500 dark:text-slate-400 tabular-nums">
-            Clipboard History ({clipboardHistory.length})
+            Clipboard History ({visibleClipboard.length})
           </div>
-          {clipboardHistory.length > 0 && onClearClipboard && (
-            <button
-              type="button"
-              onClick={() => void onClearClipboard()}
-              className="text-xs text-slate-500 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 whitespace-nowrap"
-            >
-              Clear All
-            </button>
-          )}
+          <div className="flex items-center gap-2">
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search clipboard..."
+                className="w-40 pl-7 pr-2.5 py-1 text-[11px] rounded-lg bg-white dark:bg-[#12191C] border border-slate-200 dark:border-slate-800 focus:outline-none focus:border-teal-500"
+              />
+            </div>
+            {clipboardHistory.length > 0 && onClearClipboard && (
+              <button
+                type="button"
+                onClick={() => void onClearClipboard()}
+                className="text-xs text-slate-500 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 whitespace-nowrap"
+              >
+                Clear All
+              </button>
+            )}
+          </div>
         </div>
-        {clipboardHistory.length === 0 ? (
+        {visibleClipboard.length === 0 ? (
           <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#12191C] py-10 px-6 text-center text-xs text-slate-500 dark:text-slate-400">
-            Copied text from either device appears here.
+            Copied text and screenshots from either device appear here.
           </div>
         ) : (
           <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#12191C] divide-y divide-slate-200 dark:divide-slate-800 overflow-hidden">
-            {clipboardHistory.map((item) => (
-              <div key={item.id} className="p-4 space-y-2">
-                <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
-                  <span>
-                    {item.direction === 'inbound' ? 'From Phone' : 'From Laptop'} ·{' '}
-                    {item.sourceDevice}
-                  </span>
-                  <span className="tabular-nums">{formatTime(item.timestamp)}</span>
-                </div>
-                <p className="text-xs font-mono bg-slate-50 dark:bg-slate-900/70 p-3 rounded-xl border border-slate-200/70 dark:border-slate-800 break-words">
-                  {item.text}
-                </p>
-                <div className="flex justify-end items-center gap-3 text-xs">
-                  <button
-                    type="button"
-                    onClick={() => handleCopy(item.text, item.id)}
-                    className="text-slate-600 dark:text-slate-300 hover:text-teal-600 flex items-center gap-1"
-                  >
-                    {copiedId === item.id ? (
+            {visibleClipboard.map((item) => {
+              const isUrl = /^https?:\/\/\S+$/i.test(item.text.trim());
+              return (
+                <div key={item.id} className="p-4 space-y-2">
+                  <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
+                    <span>
+                      {item.direction === 'inbound' ? 'From Phone' : 'From Laptop'} ·{' '}
+                      {item.sourceDevice}
+                    </span>
+                    <span className="tabular-nums">{formatTime(item.timestamp)}</span>
+                  </div>
+                  {item.imageDataUrl ? (
+                    <div className="rounded-xl overflow-hidden border border-slate-200/70 dark:border-slate-800 bg-slate-950 p-2 flex flex-col items-center gap-2">
+                      <img
+                        src={item.imageDataUrl}
+                        alt={item.text}
+                        className="max-h-56 w-auto object-contain rounded-lg"
+                      />
+                      <span className="text-[11px] text-slate-400">{item.text}</span>
+                    </div>
+                  ) : (
+                    <p className="text-xs font-mono bg-slate-50 dark:bg-slate-900/70 p-3 rounded-xl border border-slate-200/70 dark:border-slate-800 break-words">
+                      {item.text}
+                    </p>
+                  )}
+                  <div className="flex justify-end items-center gap-3 text-xs">
+                    {item.imageDataUrl ? (
                       <>
-                        <Check className="w-3.5 h-3.5 text-teal-600" />
-                        Copied
+                        <button
+                          type="button"
+                          onClick={() => handleCopyImage(item.imageDataUrl!, item.id)}
+                          className="text-slate-600 dark:text-slate-300 hover:text-teal-600 flex items-center gap-1"
+                        >
+                          {copiedId === item.id ? (
+                            <>
+                              <Check className="w-3.5 h-3.5 text-teal-600" />
+                              Copied
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="w-3.5 h-3.5" />
+                              Copy Image
+                            </>
+                          )}
+                        </button>
+                        <a
+                          href={item.imageDataUrl}
+                          download={`clipboard-${item.timestamp}.jpg`}
+                          className="text-teal-600 dark:text-teal-400 hover:underline flex items-center gap-1"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          Save
+                        </a>
                       </>
                     ) : (
                       <>
-                        <Copy className="w-3.5 h-3.5" />
-                        Copy
+                        <button
+                          type="button"
+                          onClick={() => handleCopy(item.text, item.id)}
+                          className="text-slate-600 dark:text-slate-300 hover:text-teal-600 flex items-center gap-1"
+                        >
+                          {copiedId === item.id ? (
+                            <>
+                              <Check className="w-3.5 h-3.5 text-teal-600" />
+                              Copied
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="w-3.5 h-3.5" />
+                              Copy
+                            </>
+                          )}
+                        </button>
+                        {isUrl && onSendOpenUrl && (
+                          <button
+                            type="button"
+                            onClick={() => void onSendOpenUrl(item.text.trim())}
+                            className="text-teal-600 dark:text-teal-400 hover:underline flex items-center gap-1"
+                          >
+                            <ExternalLink className="w-3 h-3" />
+                            Open on Phone
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => onSendClipboard(item.text)}
+                          className="text-teal-600 dark:text-teal-400 hover:underline"
+                        >
+                          Re-send
+                        </button>
                       </>
                     )}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onSendClipboard(item.text)}
-                    className="text-teal-600 dark:text-teal-400 hover:underline"
-                  >
-                    Re-send
-                  </button>
-                  {onDeleteClipboardItem && (
-                    <button
-                      type="button"
-                      onClick={() => void onDeleteClipboardItem(item.id)}
-                      className="text-slate-400 hover:text-rose-500 flex items-center gap-1"
-                      title="Delete"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                      Delete
-                    </button>
-                  )}
+                    {onDeleteClipboardItem && (
+                      <button
+                        type="button"
+                        onClick={() => void onDeleteClipboardItem(item.id)}
+                        className="text-slate-400 hover:text-rose-500 flex items-center gap-1"
+                        title="Delete"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        Delete
+                      </button>
+                    )}
+                  </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </div>
@@ -619,7 +941,6 @@ export const ClipboardView: React.FC<ClipboardViewProps> = ({
 
 interface CallsAlertsViewProps {
   activeCall: ActiveCall | null;
-  onTriggerSampleCall: () => void;
   onCallAction: (
     action: 'answer' | 'decline' | 'decline_sms' | 'hangup' | 'mute' | 'speaker' | 'dtmf' | 'dial',
     extra?: { smsText?: string; digit?: string; number?: string; muted?: boolean; speakerOn?: boolean }
@@ -628,7 +949,6 @@ interface CallsAlertsViewProps {
   onReplyNotification: (id: string, replyText: string) => Promise<void>;
   onDismissNotification: (id: string) => Promise<void>;
   onClearNotifications?: () => Promise<void>;
-  onTriggerSampleNotification: () => void;
   activeSharingNotice?: {
     active: boolean;
     items: string[];
@@ -641,13 +961,11 @@ interface CallsAlertsViewProps {
 
 export const CallsAlertsView: React.FC<CallsAlertsViewProps> = ({
   activeCall,
-  onTriggerSampleCall,
   onCallAction,
   notifications,
   onReplyNotification,
   onDismissNotification,
   onClearNotifications,
-  onTriggerSampleNotification,
   activeSharingNotice = null,
   notificationPermission = 'default',
   onRequestDeviceNotifications,
@@ -657,6 +975,7 @@ export const CallsAlertsView: React.FC<CallsAlertsViewProps> = ({
   const [quickSmsOpen, setQuickSmsOpen] = useState(false);
   const [callElapsedSec, setCallElapsedSec] = useState(0);
   const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({});
+  const [notifSearch, setNotifSearch] = useState('');
 
   useEffect(() => {
     if (!activeCall || activeCall.status !== 'active' || !activeCall.startedAt) {
@@ -677,7 +996,15 @@ export const CallsAlertsView: React.FC<CallsAlertsViewProps> = ({
     return `${m}:${s}`;
   };
 
-  const activeNotifs = notifications;
+  const activeNotifs = notifications.filter((n) => {
+    const q = notifSearch.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      n.app.toLowerCase().includes(q) ||
+      n.sender.toLowerCase().includes(q) ||
+      n.message.toLowerCase().includes(q)
+    );
+  });
 
   return (
     <div className="max-w-2xl w-full mx-auto space-y-6">
@@ -694,15 +1021,6 @@ export const CallsAlertsView: React.FC<CallsAlertsViewProps> = ({
       <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#12191C] p-5 space-y-4">
         <div className="flex items-center justify-between">
           <h2 className="text-sm font-semibold text-slate-900 dark:text-white">Phone Calls</h2>
-          {!activeCall && (
-            <button
-              type="button"
-              onClick={onTriggerSampleCall}
-              className="text-xs text-teal-600 dark:text-teal-400 hover:underline"
-            >
-              Simulate Incoming Call
-            </button>
-          )}
         </div>
 
         {activeCall ? (
@@ -867,11 +1185,23 @@ export const CallsAlertsView: React.FC<CallsAlertsViewProps> = ({
 
       {/* Notifications Card */}
       <div className="space-y-3">
-        <div className="flex items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
             Notifications ({activeNotifs.length + (activeSharingNotice ? 1 : 0)})
           </h2>
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2.5">
+            {notifications.length > 0 && (
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={notifSearch}
+                  onChange={(e) => setNotifSearch(e.target.value)}
+                  placeholder="Filter alerts..."
+                  className="w-36 pl-7 pr-2.5 py-1 text-[11px] rounded-lg bg-white dark:bg-[#12191C] border border-slate-200 dark:border-slate-800 focus:outline-none focus:border-teal-500"
+                />
+              </div>
+            )}
             {notificationPermission === 'default' && onRequestDeviceNotifications && (
               <button
                 type="button"
@@ -882,14 +1212,7 @@ export const CallsAlertsView: React.FC<CallsAlertsViewProps> = ({
                 Enable Device Alerts
               </button>
             )}
-            <button
-              type="button"
-              onClick={onTriggerSampleNotification}
-              className="text-xs text-slate-500 dark:text-slate-400 hover:text-teal-600 dark:hover:text-teal-400"
-            >
-              Test Alert
-            </button>
-            {activeNotifs.length > 0 && onClearNotifications && (
+            {notifications.length > 0 && onClearNotifications && (
               <button
                 type="button"
                 onClick={() => void onClearNotifications()}
@@ -914,7 +1237,7 @@ export const CallsAlertsView: React.FC<CallsAlertsViewProps> = ({
 
         {activeNotifs.length === 0 && !activeSharingNotice ? (
           <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#12191C] py-10 px-6 text-center text-xs text-slate-500 dark:text-slate-400">
-            Important device notifications and active sharing notices appear here and in your OS notification tray.
+            No live notifications yet. Real phone notifications appear automatically when Notification Access is enabled in the LocalDesk Android app.
           </div>
         ) : activeNotifs.length > 0 ? (
           <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#12191C] divide-y divide-slate-200 dark:divide-slate-800 overflow-hidden">
@@ -944,32 +1267,46 @@ export const CallsAlertsView: React.FC<CallsAlertsViewProps> = ({
                   </div>
                 ) : (
                   n.canReply && (
-                    <form
-                      onSubmit={(e) => {
-                        e.preventDefault();
-                        const text = replyDrafts[n.id]?.trim();
-                        if (!text) return;
-                        onReplyNotification(n.id, text);
-                        setReplyDrafts((prev) => ({ ...prev, [n.id]: '' }));
-                      }}
-                      className="flex items-center gap-2"
-                    >
-                      <input
-                        type="text"
-                        value={replyDrafts[n.id] ?? ''}
-                        onChange={(e) =>
-                          setReplyDrafts((prev) => ({ ...prev, [n.id]: e.target.value }))
-                        }
-                        placeholder="Reply from laptop..."
-                        className="flex-1 px-3 py-1.5 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 focus:outline-none focus:border-teal-500"
-                      />
-                      <button
-                        type="submit"
-                        className="px-3 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-500 text-white text-xs font-medium"
+                    <div className="space-y-1.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {['On my way', 'In a meeting', 'Got it!'].map((chip) => (
+                          <button
+                            key={chip}
+                            type="button"
+                            onClick={() => void onReplyNotification(n.id, chip)}
+                            className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 hover:border-teal-500 text-[11px] text-slate-700 dark:text-slate-300"
+                          >
+                            {chip}
+                          </button>
+                        ))}
+                      </div>
+                      <form
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          const text = replyDrafts[n.id]?.trim();
+                          if (!text) return;
+                          onReplyNotification(n.id, text);
+                          setReplyDrafts((prev) => ({ ...prev, [n.id]: '' }));
+                        }}
+                        className="flex items-center gap-2"
                       >
-                        Reply
-                      </button>
-                    </form>
+                        <input
+                          type="text"
+                          value={replyDrafts[n.id] ?? ''}
+                          onChange={(e) =>
+                            setReplyDrafts((prev) => ({ ...prev, [n.id]: e.target.value }))
+                          }
+                          placeholder="Reply from laptop..."
+                          className="flex-1 px-3 py-1.5 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 focus:outline-none focus:border-teal-500"
+                        />
+                        <button
+                          type="submit"
+                          className="px-3 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-500 text-white text-xs font-medium"
+                        >
+                          Reply
+                        </button>
+                      </form>
+                    </div>
                   )
                 )}
               </div>

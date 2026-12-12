@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
 import {
   Check,
@@ -22,6 +22,23 @@ interface InstallAppModalProps {
   onTriggerInstall: () => Promise<'accepted' | 'dismissed' | 'manual'>;
 }
 
+function getDeviceLabel(os: DeviceOsKind): string {
+  switch (os) {
+    case 'android':
+      return 'Android';
+    case 'ios':
+      return 'iPhone / iPad';
+    case 'macos':
+      return 'Mac';
+    case 'windows':
+      return 'Windows';
+    case 'linux':
+      return 'Linux';
+    default:
+      return 'this device';
+  }
+}
+
 export const InstallAppModal: React.FC<InstallAppModalProps> = ({
   open,
   onClose,
@@ -36,10 +53,44 @@ export const InstallAppModal: React.FC<InstallAppModalProps> = ({
   const [showManualHint, setShowManualHint] = useState(false);
   const [installDone, setInstallDone] = useState(false);
 
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, onClose]);
+
   if (!open) return null;
 
   const isInIframe =
     typeof window !== 'undefined' && window.self !== window.top;
+  const deviceLabel = getDeviceLabel(os);
+
+  // Build universal mobile QR link so scanning on any phone opens mobile installer directly
+  const mobileQrUrl = (() => {
+    try {
+      const u = new URL(downloadUrl);
+      u.searchParams.set('autoinstall', '1');
+      if (!u.searchParams.has('mode')) {
+        u.searchParams.set('mode', 'mobile');
+      }
+      return u.toString();
+    } catch {
+      return downloadUrl;
+    }
+  })();
+
+  const desktopInstallUrl = (() => {
+    try {
+      const u = new URL(downloadUrl);
+      u.searchParams.set('autoinstall', '1');
+      return u.toString();
+    } catch {
+      return downloadUrl;
+    }
+  })();
 
   const handleInstallClick = async () => {
     const result = await onTriggerInstall();
@@ -53,7 +104,7 @@ export const InstallAppModal: React.FC<InstallAppModalProps> = ({
 
   const handleCopy = async () => {
     try {
-      await navigator.clipboard.writeText(downloadUrl);
+      await navigator.clipboard.writeText(desktopInstallUrl);
       setCopied(true);
       setTimeout(() => setCopied(false), 1600);
     } catch {
@@ -65,7 +116,10 @@ export const InstallAppModal: React.FC<InstallAppModalProps> = ({
     <div
       role="dialog"
       aria-modal="true"
-      aria-label="Download LocalDesk App"
+      aria-label="Install LocalDesk"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4"
     >
       <div className="w-full max-w-md rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#12191C] text-slate-900 dark:text-slate-100 p-6 space-y-5 shadow-xl">
@@ -73,15 +127,15 @@ export const InstallAppModal: React.FC<InstallAppModalProps> = ({
           <div className="flex items-center gap-3.5">
             <img
               src="/pwa-192x192.png"
-              alt="LocalDesk App Icon"
+              alt="LocalDesk Icon"
               className="w-14 h-14 rounded-2xl border border-slate-200/70 dark:border-slate-700 shrink-0"
             />
             <div>
               <h2 className="font-display text-lg font-semibold leading-tight">
-                Install LocalDesk App
+                Install LocalDesk
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                Adds LocalDesk to your apps with its own icon
+                Ready for {deviceLabel} — zero manual file downloads
               </p>
             </div>
           </div>
@@ -95,41 +149,57 @@ export const InstallAppModal: React.FC<InstallAppModalProps> = ({
           </button>
         </div>
 
-        {/* Primary 1-click install */}
+        {/* Universal Single-Action Installer */}
         {isInstalled || installDone ? (
           <div className="rounded-xl border border-teal-500/40 bg-teal-500/10 p-3.5 text-xs text-teal-800 dark:text-teal-200 flex items-center gap-2.5">
             <Check className="w-4 h-4 shrink-0 text-teal-600 dark:text-teal-400" />
             <span>
-              LocalDesk is installed on this device with its own app icon.
+              LocalDesk is installed on {deviceLabel} with its own app icon.
             </span>
           </div>
         ) : os === 'ios' ? (
-          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 p-4 space-y-2 text-xs">
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 p-4 space-y-2.5 text-xs">
             <div className="font-semibold text-slate-900 dark:text-white flex items-center gap-1.5">
               <Share className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />
-              Install on iPhone / iPad
+              2-Tap Install on iPhone / iPad
             </div>
+            {isInIframe && (
+              <a
+                href={desktopInstallUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="w-full min-h-[44px] px-4 py-2 rounded-xl bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold flex items-center justify-center gap-2"
+              >
+                <ExternalLink className="w-4 h-4" />
+                Open in Safari to Install
+              </a>
+            )}
             <ol className="list-decimal list-inside space-y-1 text-slate-600 dark:text-slate-300 leading-relaxed">
               <li>
-                Open this link in <strong>Safari</strong>.
+                Tap <strong>Share</strong> at the bottom of Safari.
               </li>
               <li>
-                Tap <strong>Share</strong>, then tap <strong>Add to Home Screen</strong>.
+                Tap <strong>Add to Home Screen</strong>.
               </li>
             </ol>
           </div>
         ) : (
           <div className="space-y-2.5">
             {isInIframe ? (
-              <a
-                href={downloadUrl}
-                target="_blank"
-                rel="noreferrer"
-                className="w-full min-h-[48px] px-4 py-2.5 rounded-xl bg-teal-600 hover:bg-teal-500 text-white text-sm font-semibold flex items-center justify-center gap-2"
-              >
-                <ExternalLink className="w-4 h-4" />
-                Open Installer in New Tab
-              </a>
+              <>
+                <a
+                  href={desktopInstallUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="w-full min-h-[48px] px-4 py-2.5 rounded-xl bg-teal-600 hover:bg-teal-500 text-white text-sm font-semibold flex items-center justify-center gap-2"
+                >
+                  <Download className="w-4 h-4" />
+                  One-Tap Install LocalDesk
+                </a>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 text-center">
+                  Opens a clean browser tab and launches the {deviceLabel} installer automatically.
+                </p>
+              </>
             ) : (
               <button
                 type="button"
@@ -141,34 +211,27 @@ export const InstallAppModal: React.FC<InstallAppModalProps> = ({
                 {installing
                   ? 'Opening Installer...'
                   : isInstallable
-                  ? 'Install LocalDesk Now'
-                  : 'Install LocalDesk App'}
+                  ? `Install on ${deviceLabel}`
+                  : `Add LocalDesk to ${deviceLabel}`}
               </button>
             )}
 
-            {(showManualHint || isInIframe) && (
+            {showManualHint && !isInIframe && (
               <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 p-3 text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
-                {isInIframe && (
-                  <p className="mb-1 text-slate-500 dark:text-slate-400">
-                    Apps cannot install from inside a preview frame—tap above to open in a normal browser tab.
-                  </p>
-                )}
-                {os === 'android' && (
+                {os === 'android' ? (
                   <p>
-                    In <strong>Chrome / Edge</strong>: tap the <strong>⋮ Menu</strong> (top right) →{' '}
-                    <strong>Install app</strong> (or <strong>Add to Home screen</strong>).
+                    Tap the browser <strong>⋮ Menu</strong> (top right) →{' '}
+                    <strong>Install app</strong> or <strong>Add to Home screen</strong>.
                   </p>
-                )}
-                {(os === 'windows' || os === 'linux') && (
+                ) : os === 'macos' ? (
                   <p>
-                    In <strong>Chrome / Edge</strong>: click the <strong>Install</strong> icon in the
-                    address bar (or <strong>Menu → Apps → Install LocalDesk</strong>).
+                    Click the <strong>Install</strong> icon in Chrome/Edge address bar, or in Safari choose{' '}
+                    <strong>File → Add to Dock</strong>.
                   </p>
-                )}
-                {os === 'macos' && (
+                ) : (
                   <p>
-                    In <strong>Chrome / Edge</strong> click Install in the address bar, or in{' '}
-                    <strong>Safari</strong> click <strong>File → Add to Dock</strong>.
+                    Click the <strong>Install</strong> icon on the right side of your address bar, or open{' '}
+                    <strong>Menu → Install LocalDesk</strong>.
                   </p>
                 )}
               </div>
@@ -176,12 +239,12 @@ export const InstallAppModal: React.FC<InstallAppModalProps> = ({
           </div>
         )}
 
-        {/* Direct Install Link + QR */}
+        {/* Instant Install on Another Device via QR */}
         <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-3">
           <div className="flex items-center justify-between gap-2 text-xs">
             <span className="font-semibold flex items-center gap-1.5 text-slate-800 dark:text-slate-200">
               <Smartphone className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />
-              Direct Install Link
+              Scan with Phone to Install
             </span>
             <button
               type="button"
@@ -204,14 +267,14 @@ export const InstallAppModal: React.FC<InstallAppModalProps> = ({
 
           <div className="flex items-center gap-3">
             <div className="p-2 rounded-xl bg-white border border-slate-200 shrink-0">
-              <QRCodeSVG value={downloadUrl} size={72} level="M" />
+              <QRCodeSVG value={mobileQrUrl} size={76} level="M" />
             </div>
             <div className="min-w-0 flex-1 space-y-1">
               <div className="px-2.5 py-2 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 font-mono text-[11px] text-slate-700 dark:text-slate-300 break-all select-all">
-                {downloadUrl}
+                {mobileQrUrl}
               </div>
               <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                Open or scan on any phone or laptop to install LocalDesk.
+                Scan with your phone camera—works on Android, iPhone, Windows, and Mac with no extra files.
               </p>
             </div>
           </div>

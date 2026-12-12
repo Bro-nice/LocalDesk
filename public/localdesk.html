@@ -1,0 +1,2177 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>LocalDesk — E2EE Screen Mirror, Bluetooth &amp; File Drop</title>
+  <meta name="description" content="Direct device-to-device wireless phone mirroring, keyboard and touch control, Bluetooth pairing, and encrypted file transfer." />
+  <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+  <link rel="manifest" href="/manifest.json" />
+  <style>
+    :root {
+      --bg: #F4F7F7;
+      --surface: #FFFFFF;
+      --surface-2: #F8FAFA;
+      --border: #E2E8F0;
+      --text: #0F172A;
+      --muted: #64748B;
+      --teal: #0D9488;
+      --teal-hover: #0F766E;
+      --teal-soft: rgba(13, 148, 136, 0.10);
+      --danger: #DC2626;
+      --danger-soft: rgba(220, 38, 38, 0.10);
+      --amber: #D97706;
+      --amber-soft: rgba(217, 119, 6, 0.12);
+      --radius: 14px;
+      --font: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      --mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+    html.dark {
+      --bg: #0B1012;
+      --surface: #12191C;
+      --surface-2: #172126;
+      --border: #1F2D33;
+      --text: #F1F5F9;
+      --muted: #94A3B8;
+      --teal: #14B8A6;
+      --teal-hover: #0D9488;
+      --teal-soft: rgba(20, 184, 166, 0.14);
+      --danger: #F87171;
+      --danger-soft: rgba(248, 113, 113, 0.14);
+      --amber: #FBBF24;
+      --amber-soft: rgba(251, 191, 36, 0.14);
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--font);
+      font-size: 14px;
+      line-height: 1.45;
+      -webkit-font-smoothing: antialiased;
+    }
+    button, input, select, textarea { font-family: inherit; }
+    button {
+      cursor: pointer;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      border-radius: 10px;
+      padding: 8px 14px;
+      min-height: 40px;
+      font-size: 13px;
+      font-weight: 600;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 7px;
+      transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+    }
+    button:hover:not(:disabled) { border-color: var(--teal); }
+    button:disabled { opacity: 0.55; cursor: not-allowed; }
+    button.primary {
+      background: var(--teal);
+      border-color: var(--teal);
+      color: #FFFFFF;
+    }
+    button.primary:hover:not(:disabled) { background: var(--teal-hover); border-color: var(--teal-hover); }
+    button.danger {
+      background: var(--danger-soft);
+      border-color: rgba(220, 38, 38, 0.35);
+      color: var(--danger);
+    }
+    button.ghost { background: transparent; border-color: transparent; color: var(--muted); }
+    button.ghost:hover { color: var(--text); background: var(--surface-2); }
+    input, textarea, select {
+      width: 100%;
+      background: var(--surface-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 9px 12px;
+      min-height: 40px;
+      font-size: 13px;
+      outline: none;
+    }
+    input:focus, textarea:focus, select:focus { border-color: var(--teal); }
+    .mono { font-family: var(--mono); }
+    .hidden { display: none !important; }
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 30;
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      padding: 10px 18px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; }
+    .brand img { width: 32px; height: 32px; border-radius: 8px; }
+    .brand-title { font-size: 16px; font-weight: 700; letter-spacing: -0.02em; }
+    .brand-sub { font-size: 11px; color: var(--muted); }
+    .top-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .sharing-banner {
+      background: var(--amber-soft);
+      border-bottom: 1px solid rgba(217, 119, 6, 0.35);
+      padding: 8px 18px;
+      font-size: 12px;
+      font-weight: 600;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .shell {
+      max-width: 1280px;
+      margin: 0 auto;
+      padding: 18px;
+      display: grid;
+      grid-template-columns: 360px 1fr;
+      gap: 18px;
+      align-items: start;
+    }
+    @media (max-width: 960px) {
+      .shell { grid-template-columns: 1fr; padding: 12px; }
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 16px;
+    }
+    .card-title {
+      font-size: 14px;
+      font-weight: 700;
+      margin: 0 0 10px 0;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .stack { display: flex; flex-direction: column; gap: 12px; }
+    .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    .tabs {
+      display: flex;
+      gap: 4px;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 10px;
+      margin-bottom: 14px;
+      overflow-x: auto;
+    }
+    .tab-btn {
+      min-height: 36px;
+      padding: 6px 12px;
+      background: transparent;
+      border-color: transparent;
+      color: var(--muted);
+    }
+    .tab-btn.active {
+      background: var(--teal-soft);
+      color: var(--teal);
+      border-color: rgba(13, 148, 136, 0.35);
+    }
+    .phone-frame {
+      width: 100%;
+      max-width: 340px;
+      margin: 0 auto;
+      aspect-ratio: 9 / 19.5;
+      background: #06090A;
+      border: 2px solid var(--border);
+      border-radius: 28px;
+      overflow: hidden;
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      color: #CBD5E1;
+      user-select: none;
+      touch-action: none;
+    }
+    .phone-frame video, .phone-frame img.mirror-img {
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      display: block;
+      background: #000;
+    }
+    .phone-controls {
+      max-width: 340px;
+      margin: 10px auto 0;
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 6px;
+    }
+    .qr-box {
+      background: #FFFFFF;
+      padding: 10px;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .list-item {
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      border-radius: 10px;
+      padding: 10px 12px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .muted { color: var(--muted); font-size: 12px; }
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      z-index: 60;
+      background: rgba(2, 6, 23, 0.65);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+    }
+    .modal {
+      width: 100%;
+      max-width: 440px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 18px;
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.25);
+    }
+    .kv {
+      font-family: var(--mono);
+      font-size: 12px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 6px 10px;
+      word-break: break-all;
+    }
+    .mobile-shell {
+      max-width: 480px;
+      margin: 0 auto;
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .mobile-shell button { min-height: 46px; }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <img src="/icon.svg" alt="LocalDesk" />
+      <div>
+        <div class="brand-title">LocalDesk</div>
+        <div class="brand-sub" id="statusLine">Bluetooth &amp; E2EE Mirror Ready</div>
+      </div>
+    </div>
+    <div class="top-actions">
+      <button type="button" id="btnInstallApp" class="primary hidden">Install App</button>
+      <button type="button" id="btnModeDesktop" class="primary">Laptop Host</button>
+      <button type="button" id="btnModeMobile">Mobile Companion</button>
+      <button type="button" id="btnOpenScanner">Scan QR</button>
+      <button type="button" id="btnTheme">Theme</button>
+    </div>
+  </header>
+
+  <div id="sharingBanner" class="sharing-banner hidden">
+    <span id="sharingBannerText">Sharing screen / data with connected device</span>
+    <div class="row">
+      <button type="button" id="btnBannerStop" class="danger" style="min-height:32px;padding:4px 10px;">Disconnect</button>
+    </div>
+  </div>
+
+  <!-- DESKTOP WORKSPACE -->
+  <main id="desktopView" class="shell">
+    <section class="stack">
+      <div class="card stack">
+        <h2 class="card-title">
+          <span>1. Bluetooth &amp; QR Pairing</span>
+          <span class="mono" id="roomCodeBadge" style="color:var(--teal);">------</span>
+        </h2>
+
+        <div class="row" style="align-items:flex-start;">
+          <div class="qr-box" id="qrMount" title="Scan on phone to pair & mirror"></div>
+          <div class="stack" style="flex:1;min-width:160px;gap:8px;">
+            <div class="kv" id="pairUrlBox">...</div>
+            <div class="row" style="justify-content:space-between;font-size:12px;">
+              <span class="muted">Passkey: <strong class="mono" id="passkeyBadge" style="color:var(--text);">------</strong></span>
+              <span class="muted" id="e2eeStatusBadge">HKDF-SHA256 E2EE</span>
+            </div>
+            <div class="row">
+              <button type="button" id="btnRegenCode" style="flex:1;">New Code</button>
+              <button type="button" id="btnCopyUrl" style="flex:1;">Copy Link</button>
+            </div>
+            <button type="button" id="btnPairBt" class="primary">Pair via Bluetooth</button>
+            <button type="button" id="btnBtAutoConnect">Bluetooth / ADB Auto-Link</button>
+          </div>
+        </div>
+
+        <div class="muted" id="btStatusText">
+          Use Bluetooth Handshake + PAN or scan the QR code from your phone. Clicking Disconnect opens the QR scanner.
+        </div>
+        <div id="btDevicesList" class="stack" style="gap:6px;"></div>
+      </div>
+
+      <div class="card stack">
+        <h2 class="card-title">
+          <span>2. Phone Screen Mirror</span>
+          <button type="button" id="btnDisconnectDesktop" class="danger hidden" style="min-height:32px;padding:4px 10px;">Disconnect</button>
+        </h2>
+
+        <div class="phone-frame" id="phoneFrame">
+          <div id="mirrorIdle" class="stack" style="align-items:center;text-align:center;padding:24px;">
+            <div style="font-weight:700;color:#F8FAFC;">Waiting for Phone Screen</div>
+            <div class="muted" style="color:#94A3B8;">Connect via Smart View, Bluetooth, or scan the QR code on your phone to mirror and control.</div>
+            <button type="button" id="btnOpenMirrorScanner" class="primary">Scan Phone QR</button>
+          </div>
+          <video id="remoteVideo" class="hidden" autoplay playsinline muted></video>
+          <img id="adbImage" class="mirror-img hidden" alt="Android Live Screen" />
+          <svg id="whiteboardSvg" viewBox="0 0 100 100" preserveAspectRatio="none" class="hidden" style="position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:12;"></svg>
+        </div>
+
+        <div class="phone-controls">
+          <button type="button" id="btnKeyBack" title="Back">Back</button>
+          <button type="button" id="btnKeyHome" title="Home">Home</button>
+          <button type="button" id="btnKeyRecents" title="Recents">Apps</button>
+          <button type="button" id="btnKeyPower" title="Screen Power">Power</button>
+        </div>
+
+        <div class="grid-2">
+          <button type="button" id="btnToggleDraw">Draw: Off</button>
+          <button type="button" id="btnClearDraw">Clear Ink</button>
+        </div>
+
+        <div class="row">
+          <input type="text" id="remoteTextInput" placeholder="Type text to Android phone..." />
+          <button type="button" id="btnSendRemoteText">Send</button>
+        </div>
+
+        <div class="grid-2">
+          <button type="button" id="btnDesktopSmartView" class="primary">Smart View Direct</button>
+          <button type="button" id="btnRingPhone">Find / Ring Phone</button>
+        </div>
+
+        <div class="grid-2">
+          <button type="button" id="btnOpenPhoneCast">Phone Cast Setting</button>
+          <button type="button" id="btnOpenPhoneBt">Phone BT Setting</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="tabs">
+        <button type="button" class="tab-btn active" data-tab="files">Files &amp; Storage</button>
+        <button type="button" class="tab-btn" data-tab="clipboard">Clipboard</button>
+        <button type="button" class="tab-btn" data-tab="alerts">Alerts &amp; Calls</button>
+        <button type="button" class="tab-btn" data-tab="adb">Android Wireless</button>
+      </div>
+
+      <!-- TAB: FILES -->
+      <div id="tab-files" class="stack">
+        <div class="row">
+          <input type="file" id="desktopFilePicker" multiple style="flex:1;" />
+          <button type="button" id="btnSendDesktopFiles" class="primary">Send to Phone</button>
+        </div>
+        <div id="desktopFilesList" class="stack"></div>
+
+        <div style="border-top:1px solid var(--border);padding-top:12px;" class="stack">
+          <div class="row" style="justify-content:space-between;">
+            <strong>Phone Storage (ADB)</strong>
+            <button type="button" id="btnRefreshPhoneFiles">Load /sdcard/Download</button>
+          </div>
+          <div id="adbFilesList" class="stack"></div>
+        </div>
+      </div>
+
+      <!-- TAB: CLIPBOARD -->
+      <div id="tab-clipboard" class="stack hidden">
+        <div class="row">
+          <textarea id="clipComposer" rows="3" placeholder="Paste or type text to sync end-to-end encrypted to your phone..."></textarea>
+        </div>
+        <div class="row" style="justify-content:space-between;">
+          <button type="button" id="btnSendClipboard" class="primary">Sync to Phone</button>
+          <button type="button" id="btnWipeAllData" class="danger">Delete All Saved Data Forever</button>
+        </div>
+        <div id="clipboardList" class="stack"></div>
+      </div>
+
+      <!-- TAB: ALERTS & CALLS -->
+      <div id="tab-alerts" class="stack hidden">
+        <div class="row" style="justify-content:space-between;">
+          <button type="button" id="btnEnableNotif" class="primary">Enable Device Notifications</button>
+          <button type="button" id="btnClearNotifs" class="danger">Delete All Alerts Forever</button>
+        </div>
+        <div id="alertsList" class="stack"></div>
+      </div>
+
+      <!-- TAB: ANDROID WIRELESS / MANUAL QR PAIR -->
+      <div id="tab-adb" class="stack hidden">
+        <p class="muted" style="margin:0;">
+          Use Bluetooth Auto-Link or scan Android Wireless Debugging QR for zero-typing full touch control.
+        </p>
+        <div class="grid-2">
+          <button type="button" id="btnScanAdbQr" class="primary">Scan Wireless Debugging QR</button>
+          <button type="button" id="btnOpenPhoneDev">Open Dev Options on Phone</button>
+        </div>
+        <div class="grid-2">
+          <input type="text" id="adbPairAddr" placeholder="Pair IP:Port (optional)" />
+          <input type="text" id="adbPairCode" placeholder="6-digit code" />
+        </div>
+        <div class="grid-2">
+          <button type="button" id="btnManualAdbPair">Pair ADB</button>
+          <button type="button" id="btnManualAdbConnect">Connect ADB IP:Port</button>
+        </div>
+        <div id="adbDevicesBox" class="stack"></div>
+        <div style="border-top:1px solid var(--border);padding-top:12px;" class="stack">
+          <strong>TURN Relay (Optional for 5G / Strict Firewalls)</strong>
+          <input type="text" id="turnUrlInput" placeholder="turn:relay.example.com:3478" />
+          <div class="grid-2">
+            <input type="text" id="turnUserInput" placeholder="Username" />
+            <input type="password" id="turnCredInput" placeholder="Credential" />
+          </div>
+          <button type="button" id="btnSaveTurn">Save TURN Settings</button>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- MOBILE COMPANION -->
+  <main id="mobileView" class="mobile-shell hidden">
+    <div class="card stack">
+      <div class="row" style="justify-content:space-between;">
+        <strong>Mobile Companion</strong>
+        <span class="mono" id="mobilePeerBadge" style="color:var(--teal);">Unpaired</span>
+      </div>
+
+      <div class="row">
+        <input type="text" id="mobileCodeInput" placeholder="6-char pairing code" style="flex:1;text-transform:uppercase;" maxlength="12" />
+        <input type="password" id="mobileTokenInput" placeholder="Passkey (optional)" style="flex:1;" maxlength="32" />
+        <button type="button" id="btnMobileConnect" class="primary">Connect</button>
+      </div>
+      <div class="grid-2">
+        <button type="button" id="btnMobileScanQr">Scan QR Code</button>
+        <button type="button" id="btnMobileBtPair">Bluetooth Pair</button>
+      </div>
+    </div>
+
+    <div class="card stack">
+      <strong>Screen &amp; Control Sharing</strong>
+      <p class="muted" style="margin:0;">
+        Keep screen sharing active only with people and devices you personally own.
+      </p>
+      <div class="grid-2">
+        <button type="button" id="btnMobileStartShare" class="primary">Share Screen</button>
+        <button type="button" id="btnMobileDisconnect" class="danger">Disconnect &amp; Scan QR</button>
+      </div>
+      <div class="grid-2">
+        <button type="button" id="btnMobileSmartView" class="primary">Smart View Direct</button>
+        <button type="button" id="btnMobileShareSettings">Cast Settings</button>
+      </div>
+      <div class="grid-2">
+        <button type="button" id="btnMobileBtSettings">Bluetooth Settings</button>
+        <button type="button" id="btnMobileRingLaptop">Ring Laptop</button>
+      </div>
+    </div>
+
+    <div class="card stack">
+      <strong>Wireless Laptop Trackpad &amp; Media Remote</strong>
+      <div id="mobileTrackpad" style="height:120px;border:1px dashed var(--border);border-radius:12px;background:var(--surface-2);display:flex;align-items:center;justify-content:center;color:var(--muted);touch-action:none;user-select:none;">
+        Swipe to move laptop cursor · Tap to click
+      </div>
+      <div class="grid-2" style="grid-template-columns:repeat(3,1fr);">
+        <button type="button" id="btnRemotePrev">Prev Slide</button>
+        <button type="button" id="btnRemotePlay">Play / Pause</button>
+        <button type="button" id="btnRemoteNext">Next Slide</button>
+      </div>
+      <div class="row">
+        <input type="url" id="mobileOpenUrlInput" placeholder="https://... Open URL on Laptop" style="flex:1;" />
+        <button type="button" id="btnMobileSendUrl">Open</button>
+      </div>
+    </div>
+
+    <div class="card stack">
+      <strong>Send Files &amp; Clipboard</strong>
+      <input type="file" id="mobileFilePicker" multiple />
+      <button type="button" id="btnMobileSendFiles" class="primary">Send Selected Files</button>
+      <div class="row">
+        <input type="text" id="mobileClipInput" placeholder="Send clipboard note to laptop..." style="flex:1;" />
+        <button type="button" id="btnMobileSendClip">Send</button>
+      </div>
+      <div id="mobileReceivedList" class="stack"></div>
+      <button type="button" id="btnMobileWipe" class="danger">Permanently Erase Deleted/Local Data</button>
+    </div>
+  </main>
+
+  <!-- QR SCANNER MODAL -->
+  <div id="scannerModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="QR Code Scanner">
+    <div class="modal stack">
+      <div class="row" style="justify-content:space-between;">
+        <strong>Scan QR Code</strong>
+        <button type="button" id="btnCloseScanner" style="min-height:34px;padding:4px 10px;">Close</button>
+      </div>
+      <p class="muted" style="margin:0;">
+        Point camera at a LocalDesk QR code or Android Wireless Debugging QR code.
+      </p>
+      <div style="background:#000;border-radius:12px;overflow:hidden;aspect-ratio:4/3;display:flex;align-items:center;justify-content:center;">
+        <video id="scannerVideo" autoplay playsinline muted style="width:100%;height:100%;object-fit:cover;"></video>
+      </div>
+      <div id="scannerStatus" class="muted">Starting camera...</div>
+      <div class="row">
+        <label style="flex:1;">
+          <input type="file" id="scannerImageInput" accept="image/*" />
+        </label>
+      </div>
+      <div class="row">
+        <input type="text" id="scannerManualInput" placeholder="Or paste pairing link / code / WIFI:T:ADB..." style="flex:1;" />
+        <button type="button" id="btnScannerApply" class="primary">Apply</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- SCAM WARNING MODAL -->
+  <div id="scamModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="Screen Share Safety Warning">
+    <div class="modal stack">
+      <strong style="color:var(--amber);">Security Check Before Screen Sharing</strong>
+      <p style="margin:0;font-size:13px;">
+        Scammers impersonate bank agents, tech support, or couriers to trick people into sharing their screen to steal OTPs, banking passwords, or UPI PINs.
+      </p>
+      <p class="muted" style="margin:0;">
+        Only confirm if you are connecting directly to your own laptop or trusted device right beside you.
+      </p>
+      <div class="grid-2">
+        <button type="button" id="btnScamCancel">Cancel</button>
+        <button type="button" id="btnScamConfirm" class="primary">I Trust This Device — Share</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      'use strict';
+
+      // ---------- PURE JS COMPACT QR CODE SVG ENCODER (Byte Mode, ECC L, Ver 1-10) ----------
+      const QR = (function () {
+        const EXP = new Uint8Array(512);
+        const LOG = new Uint8Array(256);
+        let x = 1;
+        for (let i = 0; i < 255; i++) {
+          EXP[i] = x;
+          EXP[i + 255] = x;
+          LOG[x] = i;
+          x <<= 1;
+          if (x & 0x100) x ^= 0x11d;
+        }
+        function gfMul(a, b) {
+          return a === 0 || b === 0 ? 0 : EXP[LOG[a] + LOG[b]];
+        }
+        function rsPoly(ecLen) {
+          let poly = [1];
+          for (let i = 0; i < ecLen; i++) {
+            const next = new Array(poly.length + 1).fill(0);
+            const factor = EXP[i];
+            for (let j = 0; j < poly.length; j++) {
+              next[j] ^= poly[j];
+              next[j + 1] ^= gfMul(poly[j], factor);
+            }
+            poly = next;
+          }
+          return poly;
+        }
+        function rsEncode(data, ecLen) {
+          const gen = rsPoly(ecLen);
+          const res = new Uint8Array(data.length + ecLen);
+          res.set(data);
+          for (let i = 0; i < data.length; i++) {
+            const coef = res[i];
+            if (coef !== 0) {
+              for (let j = 1; j < gen.length; j++) {
+                res[i + j] ^= gfMul(gen[j], coef);
+              }
+            }
+          }
+          return res.slice(data.length);
+        }
+        // Version capacity table for Level L: [totalCodewords, ecPerBlock, g1Blocks, g1Data, g2Blocks, g2Data]
+        const VERS = [
+          null,
+          [26, 7, 1, 19, 0, 0],
+          [44, 10, 1, 34, 0, 0],
+          [70, 15, 1, 55, 0, 0],
+          [100, 20, 1, 80, 0, 0],
+          [134, 26, 1, 108, 0, 0],
+          [172, 18, 2, 68, 0, 0],
+          [196, 20, 2, 78, 0, 0],
+          [242, 24, 2, 97, 0, 0],
+          [292, 30, 2, 116, 0, 0],
+          [346, 18, 2, 68, 2, 69],
+        ];
+        const ALIGN = [
+          [], [], [6, 18], [6, 22], [6, 26], [6, 30], [6, 34], [6, 22, 38], [6, 24, 42], [6, 26, 46], [6, 28, 50]
+        ];
+        function bchFormat(mask) {
+          const data = (1 << 3) | mask; // ECC L = 01
+          let d = data << 10;
+          for (let i = 4; i >= 0; i--) {
+            if (d & (1 << (i + 10))) d ^= 0x537 << i;
+          }
+          return ((data << 10) | d) ^ 0x5412;
+        }
+        function buildMatrix(text) {
+          const bytes = new TextEncoder().encode(text);
+          let ver = 1;
+          while (ver <= 10) {
+            const spec = VERS[ver];
+            const dataCap = spec[2] * spec[3] + spec[4] * spec[5];
+            const hdrBytes = ver >= 10 ? 3 : 2;
+            if (bytes.length + hdrBytes <= dataCap) break;
+            ver++;
+          }
+          if (ver > 10) ver = 10;
+          const spec = VERS[ver];
+          const totalDataCw = spec[2] * spec[3] + spec[4] * spec[5];
+          const bits = [];
+          const pushBits = (val, len) => {
+            for (let i = len - 1; i >= 0; i--) bits.push((val >> i) & 1);
+          };
+          pushBits(4, 4); // Byte mode
+          pushBits(bytes.length, ver >= 10 ? 16 : 8);
+          for (const b of bytes) pushBits(b, 8);
+          while (bits.length < totalDataCw * 8 && bits.length % 8 !== 0) bits.push(0);
+          const cw = [];
+          for (let i = 0; i < bits.length; i += 8) {
+            let v = 0;
+            for (let j = 0; j < 8; j++) v = (v << 1) | (bits[i + j] || 0);
+            cw.push(v);
+          }
+          let padIdx = 0;
+          while (cw.length < totalDataCw) {
+            cw.push(padIdx % 2 === 0 ? 0xec : 0x11);
+            padIdx++;
+          }
+          const blocks = [];
+          const ecBlocks = [];
+          let offset = 0;
+          for (let i = 0; i < spec[2]; i++) {
+            const sl = new Uint8Array(cw.slice(offset, offset + spec[3]));
+            blocks.push(sl);
+            ecBlocks.push(rsEncode(sl, spec[1]));
+            offset += spec[3];
+          }
+          for (let i = 0; i < spec[4]; i++) {
+            const sl = new Uint8Array(cw.slice(offset, offset + spec[5]));
+            blocks.push(sl);
+            ecBlocks.push(rsEncode(sl, spec[1]));
+            offset += spec[5];
+          }
+          const finalCw = [];
+          const maxData = Math.max(spec[3], spec[5]);
+          for (let i = 0; i < maxData; i++) {
+            for (const b of blocks) if (i < b.length) finalCw.push(b[i]);
+          }
+          for (let i = 0; i < spec[1]; i++) {
+            for (const e of ecBlocks) if (i < e.length) finalCw.push(e[i]);
+          }
+
+          const size = ver * 4 + 17;
+          const m = Array.from({ length: size }, () => new Int8Array(size).fill(-1));
+          const isFn = Array.from({ length: size }, () => new Uint8Array(size));
+          const setFn = (r, c, v) => {
+            if (r >= 0 && c >= 0 && r < size && c < size) {
+              m[r][c] = v ? 1 : 0;
+              isFn[r][c] = 1;
+            }
+          };
+          const finder = (r, c) => {
+            for (let dr = -1; dr <= 7; dr++) {
+              for (let dc = -1; dc <= 7; dc++) {
+                if (dr === -1 || dr === 7 || dc === -1 || dc === 7) setFn(r + dr, c + dc, 0);
+                else if (dr === 0 || dr === 6 || dc === 0 || dc === 6 || (dr >= 2 && dr <= 4 && dc >= 2 && dc <= 4)) setFn(r + dr, c + dc, 1);
+                else setFn(r + dr, c + dc, 0);
+              }
+            }
+          };
+          finder(0, 0);
+          finder(0, size - 7);
+          finder(size - 7, 0);
+          for (let i = 8; i < size - 8; i++) {
+            setFn(6, i, i % 2 === 0);
+            setFn(i, 6, i % 2 === 0);
+          }
+          const al = ALIGN[ver];
+          for (const ar of al) {
+            for (const ac of al) {
+              if (isFn[ar][ac]) continue;
+              for (let dr = -2; dr <= 2; dr++) {
+                for (let dc = -2; dc <= 2; dc++) {
+                  setFn(ar + dr, ac + dc, Math.max(Math.abs(dr), Math.abs(dc)) !== 1);
+                }
+              }
+            }
+          }
+          setFn(4 * ver + 9, 8, 1);
+          for (let i = 0; i <= 8; i++) {
+            if (!isFn[8][i]) setFn(8, i, 0);
+            if (!isFn[i][8]) setFn(i, 8, 0);
+          }
+          for (let i = 0; i < 8; i++) {
+            setFn(8, size - 1 - i, 0);
+            if (i < 7) setFn(size - 1 - i, 8, 0);
+          }
+          if (ver >= 7) {
+            let rem = ver;
+            let vbits = ver << 12;
+            for (let i = 5; i >= 0; i--) {
+              if (vbits & (1 << (i + 12))) vbits ^= 0x1f25 << i;
+            }
+            const verInfo = (rem << 12) | vbits;
+            for (let i = 0; i < 18; i++) {
+              const bit = (verInfo >> i) & 1;
+              const a = Math.floor(i / 3);
+              const b = (i % 3) + size - 11;
+              setFn(a, b, bit);
+              setFn(b, a, bit);
+            }
+          }
+
+          const stream = [];
+          for (const c of finalCw) {
+            for (let i = 7; i >= 0; i--) stream.push((c >> i) & 1);
+          }
+          let idx = 0;
+          let dir = -1;
+          for (let col = size - 1; col > 0; col -= 2) {
+            if (col === 6) col--;
+            for (let step = 0; step < size; step++) {
+              const r = dir === -1 ? size - 1 - step : step;
+              for (let dc = 0; dc < 2; dc++) {
+                const c = col - dc;
+                if (!isFn[r][c]) {
+                  const bit = idx < stream.length ? stream[idx++] : 0;
+                  const mask = ((r + c) % 2 === 0) ? 1 : 0;
+                  m[r][c] = bit ^ mask;
+                }
+              }
+            }
+            dir = -dir;
+          }
+          const fmt = bchFormat(0);
+          for (let i = 0; i < 15; i++) {
+            const bit = (fmt >> i) & 1;
+            if (i < 6) m[8][i] = bit;
+            else if (i < 8) m[8][i + 1] = bit;
+            else m[8][size - 15 + i] = bit;
+
+            if (i < 8) m[size - 1 - i][8] = bit;
+            else if (i < 9) m[15 - i][8] = bit;
+            else m[14 - i][8] = bit;
+          }
+          return m;
+        }
+        function toSvg(text, px) {
+          const mat = buildMatrix(text);
+          const n = mat.length;
+          let paths = '';
+          for (let r = 0; r < n; r++) {
+            for (let c = 0; c < n; c++) {
+              if (mat[r][c] === 1) paths += `M${c},${r}h1v1h-1z`;
+            }
+          }
+          return `<svg xmlns="http://www.w3.org/2000/svg" width="${px}" height="${px}" viewBox="-2 -2 ${n + 4} ${n + 4}" shape-rendering="crispEdges"><rect x="-2" y="-2" width="${n + 4}" height="${n + 4}" fill="#ffffff"/><path d="${paths}" fill="#0f172a"/></svg>`;
+        }
+        return { toSvg };
+      })();
+
+      // ---------- APP STATE & E2EE ----------
+      const MAX_FILE_BYTES = 256 * 1024 * 1024;
+      const MAX_TOTAL_CHUNKS = 32768;
+
+      function readPairingParams() {
+        const hashRaw = (location.hash || '').replace(/^#/, '');
+        const hashParams = new URLSearchParams(hashRaw.startsWith('?') ? hashRaw.slice(1) : hashRaw);
+        const searchParams = new URLSearchParams(location.search);
+        const get = (k) => hashParams.get(k) || searchParams.get(k) || '';
+        return {
+          mode: get('mode') === 'mobile' ? 'mobile' : 'desktop',
+          code: get('code').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 12),
+          token: get('token').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 32),
+          hasSecrets: Boolean(
+            hashParams.get('code') ||
+              hashParams.get('token') ||
+              searchParams.get('code') ||
+              searchParams.get('token') ||
+              searchParams.get('autoshare')
+          ),
+        };
+      }
+
+      const initialParams = readPairingParams();
+      if (initialParams.hasSecrets && typeof history !== 'undefined' && history.replaceState) {
+        const cleanMode = initialParams.mode === 'mobile' ? '?mode=mobile' : '';
+        history.replaceState(null, '', `${location.pathname}${cleanMode}`);
+      }
+
+      const state = {
+        mode: initialParams.mode,
+        code: initialParams.code || randomCode(),
+        token: initialParams.token || randomToken(),
+        controlToken: '',
+        peerId: (crypto.randomUUID ? crypto.randomUUID() : String(Math.random()).slice(2)),
+        remotePeerId: null,
+        remoteName: 'Connected Phone',
+        ws: null,
+        adbWs: null,
+        adbSerial: null,
+        pc: null,
+        dc: null,
+        localStream: null,
+        ecdhPair: null,
+        aesKey: null,
+        outboundSeq: 1,
+        pendingOutbound: [],
+        sharing: false,
+        files: [],
+        clipboard: [],
+        alerts: [],
+        receivedMobile: [],
+        incomingChunks: new Map(),
+        scannerStream: null,
+        scannerTimer: null,
+        pendingShareAction: null,
+        drawMode: false,
+        strokes: [],
+        deferredInstall: null,
+        deletedClipIds: new Set(),
+      };
+
+      function randomCode() {
+        const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+        let s = '';
+        for (let i = 0; i < 6; i++) s += chars[Math.floor(Math.random() * chars.length)];
+        return s;
+      }
+
+      function randomToken() {
+        const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+        let s = '';
+        for (let i = 0; i < 16; i++) s += chars[Math.floor(Math.random() * chars.length)];
+        return s;
+      }
+
+      const $ = (id) => document.getElementById(id);
+
+      function detectPlatform() {
+        const ua = navigator.userAgent.toLowerCase();
+        if (ua.includes('android')) return 'android';
+        if (/iphone|ipad|ipod/.test(ua)) return 'ios';
+        if (ua.includes('mac')) return 'macos';
+        if (ua.includes('win')) return 'windows';
+        if (ua.includes('linux')) return 'linux';
+        return 'web';
+      }
+
+      function wsUrl(path) {
+        const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+        return `${proto}//${location.host}${path}`;
+      }
+
+      async function fetchControlToken() {
+        try {
+          const res = await fetch('/api/session-info');
+          if (!res.ok) return '';
+          const data = await res.json();
+          if (data && typeof data.controlToken === 'string' && data.controlToken) {
+            state.controlToken = data.controlToken;
+          }
+        } catch (_) {}
+        return state.controlToken;
+      }
+
+      async function controlFetch(url, init) {
+        if (!state.controlToken) {
+          await fetchControlToken();
+        }
+        const opts = Object.assign({}, init || {});
+        const headers = new Headers(opts.headers || {});
+        if (state.controlToken) {
+          headers.set('Authorization', `Bearer ${state.controlToken}`);
+        }
+        opts.headers = headers;
+        return fetch(url, opts);
+      }
+
+      function setStatus(msg) {
+        $('statusLine').textContent = msg;
+      }
+
+      function showSharingBanner(active, text) {
+        const banner = $('sharingBanner');
+        if (active) {
+          banner.classList.remove('hidden');
+          $('sharingBannerText').textContent = text || 'Sharing screen and data to connected device';
+          notifyDevice('LocalDesk Active Sharing', text || 'Screen or data is actively shared with another device.');
+        } else {
+          banner.classList.add('hidden');
+        }
+      }
+
+      function notifyDevice(title, body) {
+        if (!('Notification' in window)) return;
+        if (Notification.permission === 'granted') {
+          try {
+            new Notification(title, { body, icon: '/pwa-192x192.png', tag: 'localdesk-active' });
+          } catch (_) {}
+        }
+      }
+
+      // ---------- E2EE CRYPTO (ECDH P-256 + HKDF-SHA-256 + AES-256-GCM + AAD) ----------
+      async function sha256Hex(strOrBytes) {
+        const raw = typeof strOrBytes === 'string' ? new TextEncoder().encode(strOrBytes) : strOrBytes;
+        const digest = await crypto.subtle.digest('SHA-256', raw);
+        return Array.from(new Uint8Array(digest))
+          .map((b) => b.toString(16).padStart(2, '0'))
+          .join('');
+      }
+
+      async function computeRoomAuthProof(roomCode, sessionToken) {
+        const normalizedCode = String(roomCode || '').trim().toUpperCase();
+        const normalizedToken = String(sessionToken || '').trim();
+        const secretMaterial = normalizedToken || normalizedCode;
+        return sha256Hex(`room-auth:v1:${normalizedCode}:${secretMaterial}`);
+      }
+
+      async function ensureEcdhKeys() {
+        if (state.ecdhPair) return state.ecdhPair;
+        state.ecdhPair = await crypto.subtle.generateKey(
+          { name: 'ECDH', namedCurve: 'P-256' },
+          true,
+          ['deriveBits']
+        );
+        return state.ecdhPair;
+      }
+
+      async function exportPublicJwk() {
+        const pair = await ensureEcdhKeys();
+        return await crypto.subtle.exportKey('jwk', pair.publicKey);
+      }
+
+      async function deriveSharedAes(peerJwk, remotePeerId) {
+        const pair = await ensureEcdhKeys();
+        const pub = await crypto.subtle.importKey(
+          'jwk',
+          peerJwk,
+          { name: 'ECDH', namedCurve: 'P-256' },
+          false,
+          []
+        );
+        const sharedBits = await crypto.subtle.deriveBits(
+          { name: 'ECDH', public: pub },
+          pair.privateKey,
+          256
+        );
+        const hkdfKey = await crypto.subtle.importKey('raw', sharedBits, 'HKDF', false, ['deriveKey']);
+        const normalizedRoom = String(state.code || '').trim().toUpperCase();
+        const saltDigest = await crypto.subtle.digest(
+          'SHA-256',
+          new TextEncoder().encode(`localdesk-hkdf-salt:${normalizedRoom}`)
+        );
+        const sortedPeers = [String(state.peerId || '').trim(), String(remotePeerId || '').trim()]
+          .sort()
+          .join('|');
+        const infoBytes = new TextEncoder().encode(`localdesk-e2ee-v2|${normalizedRoom}|${sortedPeers}`);
+        state.aesKey = await crypto.subtle.deriveKey(
+          { name: 'HKDF', hash: 'SHA-256', salt: saltDigest, info: infoBytes },
+          hkdfKey,
+          { name: 'AES-GCM', length: 256 },
+          false,
+          ['encrypt', 'decrypt']
+        );
+      }
+
+      async function encryptEnvelope(payload) {
+        if (!state.aesKey) {
+          throw new Error('Encrypted session key is not established yet.');
+        }
+        const id = crypto.randomUUID ? crypto.randomUUID() : String(Date.now());
+        const sentAt = Date.now();
+        const seq = state.outboundSeq++;
+        const roomTag = String(state.code || '').trim().toUpperCase();
+        const aad = `json|${roomTag}|${id}|${sentAt}|${seq}`;
+        const aadBytes = new TextEncoder().encode(aad);
+        const raw = new TextEncoder().encode(JSON.stringify(payload));
+        const iv = crypto.getRandomValues(new Uint8Array(12));
+        const cipher = await crypto.subtle.encrypt(
+          { name: 'AES-GCM', iv, additionalData: aadBytes },
+          state.aesKey,
+          raw
+        );
+        return {
+          id,
+          sentAt,
+          seq,
+          aad,
+          iv: Array.from(iv),
+          ct: Array.from(new Uint8Array(cipher)),
+        };
+      }
+
+      async function decryptEnvelope(env) {
+        if (!state.aesKey || !env || !env.iv || !env.ct || !env.aad) return null;
+        const normalizedRoom = String(state.code || '').trim().toUpperCase();
+        if (normalizedRoom && env.id && env.sentAt) {
+          const expectedPrefix = `json|${normalizedRoom}|${env.id}|${env.sentAt}|`;
+          if (!String(env.aad).startsWith(expectedPrefix)) return null;
+        }
+        const iv = new Uint8Array(env.iv);
+        const ct = new Uint8Array(env.ct);
+        const aadBytes = new TextEncoder().encode(String(env.aad));
+        const pt = await crypto.subtle.decrypt(
+          { name: 'AES-GCM', iv, additionalData: aadBytes },
+          state.aesKey,
+          ct
+        );
+        return JSON.parse(new TextDecoder().decode(pt));
+      }
+
+      async function flushPendingOutbound() {
+        if (!state.aesKey || !state.pendingOutbound.length) return;
+        const queue = state.pendingOutbound.splice(0, state.pendingOutbound.length);
+        for (const pkt of queue) {
+          await sendAppPacket(pkt);
+        }
+      }
+
+      // ---------- SIGNALING & WEBRTC ----------
+      let reconnectTimer = null;
+      let reconnectAttempt = 0;
+      let manualDisconnect = false;
+
+      async function connectSignaling() {
+        manualDisconnect = false;
+        if (reconnectTimer) {
+          clearTimeout(reconnectTimer);
+          reconnectTimer = null;
+        }
+        if (state.ws && (state.ws.readyState === WebSocket.OPEN || state.ws.readyState === WebSocket.CONNECTING)) {
+          const prev = state.ws;
+          state.ws = null;
+          prev.close();
+        }
+        state.aesKey = null;
+        state.remotePeerId = null;
+        await ensureEcdhKeys();
+        const [jwk, authProof] = await Promise.all([
+          exportPublicJwk(),
+          computeRoomAuthProof(state.code, state.token),
+        ]);
+        const ws = new WebSocket(wsUrl('/ws'));
+        state.ws = ws;
+
+        ws.onopen = () => {
+          reconnectAttempt = 0;
+          setStatus(`Room ${state.code} connected · E2EE Ready`);
+          ws.send(JSON.stringify({
+            type: 'room:join',
+            roomCode: state.code,
+            authProof,
+            meta: {
+              peerId: state.peerId,
+              role: state.mode,
+              deviceName: state.mode === 'desktop' ? 'LocalDesk Host' : 'Mobile Phone',
+              platform: detectPlatform(),
+              publicKeyJwk: jwk,
+            },
+          }));
+        };
+
+        ws.onmessage = async (ev) => {
+          let msg;
+          try { msg = JSON.parse(ev.data); } catch { return; }
+
+          if (msg.type === 'room:unauthorized' || msg.type === 'room:rate_limited' || msg.type === 'room:full') {
+            manualDisconnect = true;
+            setStatus(msg.message || 'Pairing rejected. Verify passkey or try again shortly.');
+            alertNotice(msg.message || 'Pairing rejected.');
+            return;
+          }
+
+          if (msg.type === 'room:state' || msg.type === 'peer:joined' || msg.type === 'peer:updated') {
+            const peers = msg.peers || [];
+            const other = peers.find((p) => p.peerId !== state.peerId);
+            if (other) {
+              state.remotePeerId = other.peerId;
+              state.remoteName = other.deviceName || 'Paired Device';
+              if (other.publicKeyJwk) {
+                await deriveSharedAes(other.publicKeyJwk, other.peerId);
+                await flushPendingOutbound();
+              }
+              $('mobilePeerBadge').textContent = state.remoteName;
+              setStatus(`Paired with ${state.remoteName} · HKDF-SHA256 Encrypted`);
+              if (state.mode === 'desktop' && !state.pc) {
+                initPeerConnection(true);
+              }
+            }
+          } else if (msg.type === 'peer:left') {
+            handleRemoteDisconnected();
+          } else if (msg.type === 'webrtc:offer' && msg.offer) {
+            await initPeerConnection(false);
+            await state.pc.setRemoteDescription(msg.offer);
+            const ans = await state.pc.createAnswer();
+            await state.pc.setLocalDescription(ans);
+            ws.send(JSON.stringify({ type: 'webrtc:answer', answer: ans, targetPeerId: msg.fromPeerId }));
+          } else if (msg.type === 'webrtc:answer' && msg.answer && state.pc) {
+            await state.pc.setRemoteDescription(msg.answer);
+          } else if (msg.type === 'webrtc:ice' && msg.candidate && state.pc) {
+            try { await state.pc.addIceCandidate(msg.candidate); } catch (_) {}
+          } else if (msg.type === 'e2ee:envelope' && msg.envelope) {
+            try {
+              const inner = await decryptEnvelope(msg.envelope);
+              if (inner) handleAppPacket(inner);
+            } catch (_) {}
+          }
+        };
+
+        ws.onclose = () => {
+          if (state.ws !== ws) return;
+          state.ws = null;
+          if (manualDisconnect) {
+            setStatus(`Room ${state.code} offline`);
+            return;
+          }
+          const delay = Math.min(8000, 600 * Math.pow(2, reconnectAttempt));
+          reconnectAttempt += 1;
+          setStatus(`Reconnecting to room ${state.code}...`);
+          if (reconnectTimer) clearTimeout(reconnectTimer);
+          reconnectTimer = setTimeout(() => { void connectSignaling(); }, delay);
+        };
+      }
+
+      function triggerFastReconnect() {
+        if (manualDisconnect) return;
+        if (state.ws && (state.ws.readyState === WebSocket.OPEN || state.ws.readyState === WebSocket.CONNECTING)) return;
+        reconnectAttempt = 0;
+        if (reconnectTimer) {
+          clearTimeout(reconnectTimer);
+          reconnectTimer = null;
+        }
+        void connectSignaling();
+      }
+      window.addEventListener('online', triggerFastReconnect);
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') triggerFastReconnect();
+      });
+
+      async function sendAppPacket(packet) {
+        if (!state.aesKey) {
+          if (state.pendingOutbound.length < 32) {
+            state.pendingOutbound.push(packet);
+          }
+          setStatus('Queued encrypted packet until peer key exchange completes');
+          return;
+        }
+        const envelope = await encryptEnvelope(packet);
+        if (state.dc && state.dc.readyState === 'open') {
+          state.dc.send(JSON.stringify({ type: 'e2ee:envelope', envelope }));
+        } else if (state.ws && state.ws.readyState === WebSocket.OPEN) {
+          state.ws.send(JSON.stringify({ type: 'e2ee:envelope', envelope, targetPeerId: state.remotePeerId }));
+        }
+      }
+
+      function getIceServers() {
+        const list = [
+          { urls: 'stun:stun.l.google.com:19302' },
+          { urls: 'stun:stun1.l.google.com:19302' },
+        ];
+        try {
+          const raw = localStorage.getItem('localdesk_turn_config');
+          if (raw) {
+            const parsed = JSON.parse(raw);
+            const turnUrl = (parsed && (parsed.urls || parsed.url) || '').trim();
+            if (turnUrl) {
+              const entry = { urls: turnUrl };
+              if (parsed.username) entry.username = parsed.username.trim();
+              if (parsed.credential) entry.credential = parsed.credential;
+              list.push(entry);
+            }
+          }
+        } catch (_) {}
+        return list;
+      }
+
+      async function initPeerConnection(isInitiator) {
+        if (state.pc) {
+          try { state.pc.close(); } catch (_) {}
+        }
+        const pc = new RTCPeerConnection({ iceServers: getIceServers() });
+        state.pc = pc;
+
+        pc.onicecandidate = (e) => {
+          if (e.candidate && state.ws && state.ws.readyState === WebSocket.OPEN) {
+            state.ws.send(JSON.stringify({
+              type: 'webrtc:ice',
+              candidate: e.candidate,
+              targetPeerId: state.remotePeerId,
+            }));
+          }
+        };
+
+        pc.oniceconnectionstatechange = () => {
+          if (pc.iceConnectionState === 'failed') {
+            try { if (pc.signalingState !== 'closed' && pc.restartIce) pc.restartIce(); } catch (_) {}
+            setStatus('Direct P2P interrupted — retrying connection via relay');
+          } else if (pc.iceConnectionState === 'disconnected') {
+            setTimeout(() => {
+              if (state.pc === pc && pc.iceConnectionState === 'disconnected') {
+                try { if (pc.signalingState !== 'closed' && pc.restartIce) pc.restartIce(); } catch (_) {}
+              }
+            }, 2500);
+          }
+        };
+
+        pc.ontrack = (e) => {
+          const video = $('remoteVideo');
+          video.srcObject = e.streams[0];
+          video.classList.remove('hidden');
+          $('adbImage').classList.add('hidden');
+          $('mirrorIdle').classList.add('hidden');
+          $('btnDisconnectDesktop').classList.remove('hidden');
+          state.sharing = true;
+          showSharingBanner(true, `Live mirror active from ${state.remoteName}`);
+        };
+
+        pc.ondatachannel = (e) => bindDataChannel(e.channel);
+        if (isInitiator) {
+          const dc = pc.createDataChannel('localdesk-e2ee');
+          bindDataChannel(dc);
+          const offer = await pc.createOffer({ offerToReceiveVideo: true, offerToReceiveAudio: true });
+          await pc.setLocalDescription(offer);
+          if (state.ws && state.ws.readyState === WebSocket.OPEN) {
+            state.ws.send(JSON.stringify({ type: 'webrtc:offer', offer, targetPeerId: state.remotePeerId }));
+          }
+        }
+      }
+
+      function bindDataChannel(dc) {
+        state.dc = dc;
+        dc.onmessage = async (ev) => {
+          try {
+            const msg = JSON.parse(ev.data);
+            if (msg.type === 'e2ee:envelope' && msg.envelope) {
+              const inner = await decryptEnvelope(msg.envelope);
+              if (inner) handleAppPacket(inner);
+            }
+          } catch (_) {}
+        };
+      }
+
+      function handleAppPacket(pkt) {
+        if (pkt.kind === 'clipboard') {
+          if (pkt.id && state.deletedClipIds.has(pkt.id)) return;
+          const item = { id: pkt.id || String(Date.now()), text: pkt.text, ts: Date.now(), from: state.remoteName };
+          state.clipboard.unshift(item);
+          if (state.mode === 'mobile') {
+            state.receivedMobile.unshift({ label: `Clipboard: ${pkt.text}`, ts: Date.now() });
+            renderMobileReceived();
+          }
+          renderClipboard();
+          notifyDevice('LocalDesk Clipboard', pkt.text.slice(0, 90));
+        } else if (pkt.kind === 'whiteboard:stroke' && pkt.stroke) {
+          state.strokes.push(pkt.stroke);
+          renderWhiteboard();
+        } else if (pkt.kind === 'whiteboard:clear') {
+          state.strokes = [];
+          renderWhiteboard();
+        } else if (pkt.kind === 'device:ring') {
+          playInlineChime();
+          alertNotice(pkt.message || 'Find Device Ping received!');
+          setStatus(pkt.message || 'Find Device Ping!');
+        } else if (pkt.kind === 'device:open_url' && pkt.url && /^https?:\/\//i.test(pkt.url)) {
+          alertNotice(`URL handoff: ${pkt.url}`);
+          state.clipboard.unshift({ id: String(Date.now()), text: pkt.url, ts: Date.now(), from: `${state.remoteName} (URL)` });
+          renderClipboard();
+        } else if (pkt.kind === 'smartview:connect_request') {
+          setStatus(`${state.remoteName} initiated Smart View wireless display.`);
+          launchSmartViewDesktop();
+        } else if (pkt.kind === 'file-chunk') {
+          if (!Number.isInteger(pkt.total) || pkt.total <= 0 || pkt.total > MAX_TOTAL_CHUNKS) return;
+          if (!Number.isInteger(pkt.index) || pkt.index < 0 || pkt.index >= pkt.total) return;
+          let rec = state.incomingChunks.get(pkt.fileId);
+          if (!rec) {
+            rec = { name: pkt.name, mime: pkt.mime, total: pkt.total, approxBytes: 0, parts: new Array(pkt.total) };
+            state.incomingChunks.set(pkt.fileId, rec);
+          }
+          if (pkt.total !== rec.total) return;
+          if (!rec.parts[pkt.index]) {
+            rec.approxBytes += Math.floor((String(pkt.data || '').length * 3) / 4);
+            if (rec.approxBytes > MAX_FILE_BYTES) {
+              rec.parts.fill('');
+              state.incomingChunks.delete(pkt.fileId);
+              return;
+            }
+          }
+          rec.parts[pkt.index] = pkt.data;
+          if (rec.parts.filter(Boolean).length === rec.total) {
+            state.incomingChunks.delete(pkt.fileId);
+            const b64 = rec.parts.join('');
+            rec.parts.fill('');
+            const bin = atob(b64);
+            const bytes = new Uint8Array(bin.length);
+            for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+            const blob = new Blob([bytes], { type: rec.mime || 'application/octet-stream' });
+            bytes.fill(0);
+            const url = URL.createObjectURL(blob);
+            const entry = { id: pkt.fileId, name: rec.name, size: blob.size, url, ts: Date.now() };
+            state.files.unshift(entry);
+            renderDesktopFiles();
+            if (state.mode === 'mobile') {
+              state.receivedMobile.unshift({ label: `File: ${rec.name}`, url, name: rec.name });
+              renderMobileReceived();
+            }
+            notifyDevice('LocalDesk File Received', rec.name);
+          }
+        } else if (pkt.kind === 'privacy:purge_ack') {
+          if (pkt.scope === 'all') {
+            wipeEverythingForever(true);
+          } else if (pkt.scope === 'file' && pkt.targetId) {
+            deleteFileForever(pkt.targetId, true);
+          } else if (pkt.scope === 'clipboard' && pkt.targetId) {
+            deleteClipForever(pkt.targetId, true);
+          }
+        } else if (pkt.kind === 'disconnect') {
+          handleRemoteDisconnected();
+        }
+      }
+
+      function playInlineChime() {
+        try {
+          const Ctx = window.AudioContext || window.webkitAudioContext;
+          if (!Ctx) return;
+          const ctx = new Ctx();
+          [880, 1174, 880, 1318].forEach((freq, i) => {
+            const osc = ctx.createOscillator();
+            const gain = ctx.createGain();
+            osc.type = 'sine';
+            osc.frequency.value = freq;
+            gain.gain.setValueAtTime(0.14, ctx.currentTime + i * 0.16);
+            gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + i * 0.16 + 0.15);
+            osc.connect(gain);
+            gain.connect(ctx.destination);
+            osc.start(ctx.currentTime + i * 0.16);
+            osc.stop(ctx.currentTime + i * 0.16 + 0.16);
+          });
+        } catch (_) {}
+      }
+
+      function renderWhiteboard() {
+        const svg = $('whiteboardSvg');
+        if (!svg) return;
+        svg.classList.toggle('hidden', state.strokes.length === 0 && !state.drawMode);
+        svg.style.pointerEvents = state.drawMode ? 'auto' : 'none';
+        svg.innerHTML = state.strokes.map((st) => {
+          const d = (st.points || []).map((p, idx) => `${idx === 0 ? 'M' : 'L'} ${(p.x * 100).toFixed(2)} ${(p.y * 100).toFixed(2)}`).join(' ');
+          return `<path d="${d}" fill="none" stroke="${esc(st.color || '#14b8a6')}" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />`;
+        }).join('');
+      }
+
+      async function launchSmartViewDesktop() {
+        try {
+          const res = await controlFetch('/api/smartview/launch', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ target: state.adbSerial ? 'phone' : 'desktop', serial: state.adbSerial || undefined }),
+          });
+          const data = await res.json();
+          setStatus(data.message || 'Launched Smart View / Wireless Display receiver');
+          alertNotice(data.message || 'Smart View wireless display receiver opened.');
+        } catch (_) {
+          setStatus('Open Connect / Wireless Display on your laptop and tap Smart View on your phone.');
+        }
+      }
+
+      async function sendFiles(fileList) {
+        for (const file of Array.from(fileList)) {
+          const buf = new Uint8Array(await file.arrayBuffer());
+          let bin = '';
+          for (let i = 0; i < buf.length; i++) bin += String.fromCharCode(buf[i]);
+          const b64 = btoa(bin);
+          const chunkSize = 24000;
+          const total = Math.max(1, Math.ceil(b64.length / chunkSize));
+          const fileId = crypto.randomUUID ? crypto.randomUUID() : String(Date.now());
+          for (let idx = 0; idx < total; idx++) {
+            await sendAppPacket({
+              kind: 'file-chunk',
+              fileId,
+              name: file.name,
+              mime: file.type,
+              index: idx,
+              total,
+              data: b64.slice(idx * chunkSize, (idx + 1) * chunkSize),
+            });
+          }
+          state.files.unshift({ id: fileId, name: file.name, size: file.size, url: URL.createObjectURL(file), ts: Date.now() });
+          renderDesktopFiles();
+          showSharingBanner(true, `Shared file "${file.name}" to ${state.remoteName}`);
+        }
+      }
+
+      // ---------- DISCONNECT -> AUTOMATICALLY OPEN QR SCANNER ----------
+      function disconnectMirrorAndScanQr() {
+        sendAppPacket({ kind: 'disconnect' }).catch(() => {});
+        if (state.localStream) {
+          state.localStream.getTracks().forEach((t) => t.stop());
+          state.localStream = null;
+        }
+        if (state.adbWs) {
+          try { state.adbWs.send(JSON.stringify({ type: 'stop' })); } catch (_) {}
+          try { state.adbWs.close(); } catch (_) {}
+          state.adbWs = null;
+        }
+        const img = $('adbImage');
+        img.onpointerdown = null;
+        img.onpointerup = null;
+        if (state.pc) {
+          try { state.pc.close(); } catch (_) {}
+          state.pc = null;
+        }
+        state.dc = null;
+        state.adbSerial = null;
+        state.sharing = false;
+        $('remoteVideo').srcObject = null;
+        $('remoteVideo').classList.add('hidden');
+        img.classList.add('hidden');
+        $('mirrorIdle').classList.remove('hidden');
+        $('btnDisconnectDesktop').classList.add('hidden');
+        showSharingBanner(false);
+        openQrScanner();
+      }
+
+      function handleRemoteDisconnected() {
+        state.remotePeerId = null;
+        state.sharing = false;
+        $('remoteVideo').srcObject = null;
+        $('remoteVideo').classList.add('hidden');
+        $('adbImage').classList.add('hidden');
+        $('mirrorIdle').classList.remove('hidden');
+        $('btnDisconnectDesktop').classList.add('hidden');
+        $('mobilePeerBadge').textContent = 'Unpaired';
+        showSharingBanner(false);
+        setStatus('Peer left — ready to reconnect');
+      }
+
+      // ---------- BLUETOOTH + ADB BACKEND ----------
+      async function refreshBluetoothStatus() {
+        try {
+          const res = await fetch('/api/bluetooth/status');
+          const data = await res.json();
+          const lines = [];
+          if (data.btPanActive && data.btPanUrls && data.btPanUrls.length) {
+            lines.push(`Bluetooth PAN link active: ${data.btPanUrls.join(', ')}`);
+          }
+          const mount = $('btDevicesList');
+          mount.innerHTML = '';
+          (data.pairedDevices || []).forEach((d) => {
+            const div = document.createElement('div');
+            div.className = 'list-item';
+            div.innerHTML = `<span><strong>${esc(d.name)}</strong> <span class="muted">${d.connected ? 'Connected' : 'Paired'}</span></span><span class="mono muted">${esc(d.address || d.source || '')}</span>`;
+            mount.appendChild(div);
+          });
+          if (lines.length) $('btStatusText').textContent = lines.join(' · ');
+        } catch (_) {}
+      }
+
+      async function triggerWebBluetoothPair() {
+        if (!navigator.bluetooth) {
+          alertNotice('Web Bluetooth requires Chrome/Edge over HTTPS or localhost. Trying OS Bluetooth bridge...');
+          await connectBluetoothBridge();
+          return;
+        }
+        try {
+          const dev = await navigator.bluetooth.requestDevice({
+            acceptAllDevices: true,
+            optionalServices: ['battery_service', 'device_information'],
+          });
+          setStatus(`Bluetooth paired: ${dev.name || dev.id}`);
+          await connectBluetoothBridge();
+        } catch (err) {
+          setStatus(err && err.message ? err.message : 'Bluetooth selection closed');
+        }
+      }
+
+      async function connectBluetoothBridge() {
+        try {
+          const res = await controlFetch('/api/bluetooth/connect', { method: 'POST' });
+          const data = await res.json();
+          $('btStatusText').textContent = data.message || 'Checked Bluetooth link.';
+          if (data.devices && data.devices.length) {
+            const ready = data.devices.find((d) => d.state === 'device');
+            if (ready) startAdbMirror(ready.serial, ready.width || 1080, ready.height || 2400);
+          }
+          refreshBluetoothStatus();
+        } catch (err) {
+          $('btStatusText').textContent = 'Local Bluetooth/ADB bridge unavailable on this static host.';
+        }
+      }
+
+      async function startAdbMirror(serial, devW, devH) {
+        if (!state.controlToken) await fetchControlToken();
+        if (state.adbWs) {
+          try { state.adbWs.close(); } catch (_) {}
+        }
+        state.adbSerial = serial;
+        const ws = new WebSocket(wsUrl('/ws-adb'));
+        ws.binaryType = 'arraybuffer';
+        state.adbWs = ws;
+        let lastUrl = null;
+        ws.onopen = () => {
+          ws.send(JSON.stringify({
+            type: 'start',
+            serial,
+            quality: 'balanced',
+            controlToken: state.controlToken,
+          }));
+          state.sharing = true;
+          $('mirrorIdle').classList.add('hidden');
+          $('remoteVideo').classList.add('hidden');
+          $('adbImage').classList.remove('hidden');
+          $('btnDisconnectDesktop').classList.remove('hidden');
+          showSharingBanner(true, `Mirroring & controlling Android (${serial})`);
+        };
+        ws.onmessage = (ev) => {
+          if (typeof ev.data === 'string') return;
+          const blob = new Blob([ev.data], { type: 'image/jpeg' });
+          const url = URL.createObjectURL(blob);
+          $('adbImage').src = url;
+          if (lastUrl) URL.revokeObjectURL(lastUrl);
+          lastUrl = url;
+        };
+        ws.onclose = () => {
+          if (lastUrl) URL.revokeObjectURL(lastUrl);
+        };
+
+        // Touch / swipe forwarding on phoneFrame
+        const img = $('adbImage');
+        let startPt = null;
+        img.onpointerdown = (e) => {
+          const r = img.getBoundingClientRect();
+          startPt = {
+            x: Math.round(((e.clientX - r.left) / r.width) * devW),
+            y: Math.round(((e.clientY - r.top) / r.height) * devH),
+            t: Date.now(),
+          };
+        };
+        img.onpointerup = (e) => {
+          if (!startPt || !state.adbWs || state.adbWs.readyState !== WebSocket.OPEN) return;
+          const r = img.getBoundingClientRect();
+          const x2 = Math.round(((e.clientX - r.left) / r.width) * devW);
+          const y2 = Math.round(((e.clientY - r.top) / r.height) * devH);
+          const dist = Math.hypot(x2 - startPt.x, y2 - startPt.y);
+          if (dist < 14) {
+            state.adbWs.send(JSON.stringify({ type: 'tap', x: startPt.x, y: startPt.y }));
+          } else {
+            state.adbWs.send(JSON.stringify({ type: 'swipe', x1: startPt.x, y1: startPt.y, x2, y2, duration: 180 }));
+          }
+          startPt = null;
+        };
+      }
+
+      // ---------- QR SCANNER MODAL ----------
+      async function openQrScanner() {
+        $('scannerModal').classList.remove('hidden');
+        $('scannerStatus').textContent = 'Starting camera...';
+        try {
+          const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
+          state.scannerStream = stream;
+          $('scannerVideo').srcObject = stream;
+          $('scannerStatus').textContent = 'Align QR code inside frame...';
+          if ('BarcodeDetector' in window) {
+            const detector = new BarcodeDetector({ formats: ['qr_code'] });
+            clearInterval(state.scannerTimer);
+            state.scannerTimer = setInterval(async () => {
+              try {
+                const codes = await detector.detect($('scannerVideo'));
+                if (codes && codes.length && codes[0].rawValue) {
+                  applyScannedQr(codes[0].rawValue);
+                }
+              } catch (_) {}
+            }, 350);
+          } else {
+            $('scannerStatus').textContent = 'Camera ready. Upload a QR photo or paste link/code below if browser lacks BarcodeDetector.';
+          }
+        } catch (err) {
+          $('scannerStatus').textContent = 'Camera unavailable or permission denied. Upload QR image or paste code below.';
+        }
+      }
+
+      function closeQrScanner() {
+        $('scannerModal').classList.add('hidden');
+        clearInterval(state.scannerTimer);
+        if (state.scannerStream) {
+          state.scannerStream.getTracks().forEach((t) => t.stop());
+          state.scannerStream = null;
+        }
+      }
+
+      async function applyScannedQr(raw) {
+        const val = String(raw || '').trim();
+        if (!val) return;
+        closeQrScanner();
+
+        if (/^WIFI:T:ADB;/i.test(val)) {
+          setStatus('Pairing Android Wireless Debugging QR...');
+          const res = await controlFetch('/api/adb/qr-pair', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ qrPayload: val }),
+          });
+          const data = await res.json();
+          if (data.devices && data.devices.length) {
+            const ready = data.devices.find((d) => d.state === 'device');
+            if (ready) startAdbMirror(ready.serial, ready.width || 1080, ready.height || 2400);
+          } else {
+            setStatus(data.error || 'QR pairing sent.');
+          }
+          return;
+        }
+
+        let extracted = val;
+        let extractedToken = '';
+        try {
+          const u = new URL(val);
+          const hashRaw = (u.hash || '').replace(/^#/, '');
+          const hashParams = new URLSearchParams(hashRaw.startsWith('?') ? hashRaw.slice(1) : hashRaw);
+          const c = hashParams.get('code') || u.searchParams.get('code');
+          if (c) extracted = c;
+          const t = hashParams.get('token') || u.searchParams.get('token');
+          if (t) extractedToken = t;
+        } catch (_) {}
+        state.code = extracted.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 12);
+        if (extractedToken) state.token = extractedToken.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 32);
+        $('mobileCodeInput').value = state.code;
+        if ($('mobileTokenInput')) $('mobileTokenInput').value = state.token;
+        renderPairingQr();
+        await connectSignaling();
+      }
+
+      // ---------- SCREEN SHARE WITH SCAM WARNING ----------
+      function requestScreenShareWithWarning() {
+        $('scamModal').classList.remove('hidden');
+        state.pendingShareAction = async () => {
+          try {
+            let stream;
+            if (navigator.mediaDevices && navigator.mediaDevices.getDisplayMedia) {
+              stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
+            } else {
+              stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' }, audio: false });
+            }
+            state.localStream = stream;
+            if (!state.pc) await initPeerConnection(false);
+            stream.getTracks().forEach((t) => state.pc.addTrack(t, stream));
+            const offer = await state.pc.createOffer();
+            await state.pc.setLocalDescription(offer);
+            if (state.ws && state.ws.readyState === WebSocket.OPEN) {
+              state.ws.send(JSON.stringify({ type: 'webrtc:offer', offer, targetPeerId: state.remotePeerId }));
+            }
+            state.sharing = true;
+            showSharingBanner(true, 'Sharing your screen with LocalDesk Host');
+            stream.getVideoTracks()[0].onended = () => disconnectMirrorAndScanQr();
+          } catch (err) {
+            setStatus('Browser blocked screen capture — use Bluetooth / ADB mode or Android Cast settings.');
+          }
+        };
+      }
+
+      // ---------- PERMANENT DELETE (ZERO RECOVERY) ----------
+      function deleteFileForever(id, fromRemote) {
+        const idx = state.files.findIndex((f) => f.id === id);
+        if (idx >= 0) {
+          if (state.files[idx].url) URL.revokeObjectURL(state.files[idx].url);
+          state.files.splice(idx, 1);
+          renderDesktopFiles();
+        }
+        const pending = state.incomingChunks.get(id);
+        if (pending && Array.isArray(pending.parts)) {
+          pending.parts.fill('');
+          state.incomingChunks.delete(id);
+        }
+        if (!fromRemote) {
+          sendAppPacket({ kind: 'privacy:purge_ack', scope: 'file', targetId: id }).catch(() => {});
+        }
+      }
+      function deleteClipForever(id, fromRemote) {
+        state.deletedClipIds.add(id);
+        state.clipboard = state.clipboard.filter((c) => c.id !== id);
+        renderClipboard();
+        if (!fromRemote) {
+          sendAppPacket({ kind: 'privacy:purge_ack', scope: 'clipboard', targetId: id }).catch(() => {});
+        }
+      }
+      function wipeEverythingForever(fromRemote) {
+        state.files.forEach((f) => { if (f.url) URL.revokeObjectURL(f.url); });
+        state.incomingChunks.forEach((rec) => {
+          if (rec && Array.isArray(rec.parts)) rec.parts.fill('');
+        });
+        state.incomingChunks.clear();
+        state.files = [];
+        state.clipboard = [];
+        state.alerts = [];
+        state.receivedMobile = [];
+        try { localStorage.clear(); } catch (_) {}
+        try { sessionStorage.clear(); } catch (_) {}
+        renderDesktopFiles();
+        renderClipboard();
+        renderAlerts();
+        renderMobileReceived();
+        if (!fromRemote) {
+          sendAppPacket({ kind: 'privacy:purge_ack', scope: 'all' }).catch(() => {});
+        }
+        setStatus('All local & deleted records permanently erased');
+      }
+
+      function alertNotice(txt) {
+        state.alerts.unshift({ id: String(Date.now()), text: txt, ts: new Date().toLocaleTimeString() });
+        renderAlerts();
+      }
+
+      // ---------- RENDERING ----------
+      function esc(s) {
+        return String(s || '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+      }
+
+      function renderPairingQr() {
+        const url = `${location.origin}/localdesk.html#mode=mobile&code=${encodeURIComponent(state.code)}&token=${encodeURIComponent(state.token)}&autoshare=1`;
+        $('roomCodeBadge').textContent = state.code;
+        if ($('passkeyBadge')) $('passkeyBadge').textContent = state.token;
+        $('pairUrlBox').textContent = url;
+        $('qrMount').innerHTML = QR.toSvg(url, 148);
+      }
+
+      function renderDesktopFiles() {
+        const box = $('desktopFilesList');
+        if (!state.files.length) {
+          box.innerHTML = '<div class="muted">No transferred files yet.</div>';
+          return;
+        }
+        box.innerHTML = state.files.map((f) => `
+          <div class="list-item">
+            <div style="min-width:0;">
+              <div style="font-weight:600;overflow:hidden;text-overflow:ellipsis;">${esc(f.name)}</div>
+              <div class="muted">${(f.size / 1024).toFixed(1)} KB</div>
+            </div>
+            <div class="row">
+              <a href="${esc(f.url)}" download="${esc(f.name)}"><button type="button" style="min-height:34px;padding:4px 10px;">Save</button></a>
+              <button type="button" class="danger" data-del-file="${esc(f.id)}" style="min-height:34px;padding:4px 10px;">Delete</button>
+            </div>
+          </div>
+        `).join('');
+        box.querySelectorAll('[data-del-file]').forEach((b) => {
+          b.onclick = () => deleteFileForever(b.getAttribute('data-del-file'));
+        });
+      }
+
+      function renderClipboard() {
+        const box = $('clipboardList');
+        if (!state.clipboard.length) {
+          box.innerHTML = '<div class="muted">Clipboard feed is empty.</div>';
+          return;
+        }
+        box.innerHTML = state.clipboard.map((c) => `
+          <div class="list-item">
+            <div style="min-width:0;flex:1;">
+              <div style="word-break:break-word;">${esc(c.text)}</div>
+              <div class="muted">${esc(c.from || 'Local')}</div>
+            </div>
+            <button type="button" class="danger" data-del-clip="${esc(c.id)}" style="min-height:34px;padding:4px 10px;">Delete</button>
+          </div>
+        `).join('');
+        box.querySelectorAll('[data-del-clip]').forEach((b) => {
+          b.onclick = () => deleteClipForever(b.getAttribute('data-del-clip'));
+        });
+      }
+
+      function renderAlerts() {
+        const box = $('alertsList');
+        if (!state.alerts.length) {
+          box.innerHTML = '<div class="muted">Important device alerts appear here and in OS notifications.</div>';
+          return;
+        }
+        box.innerHTML = state.alerts.map((a) => `
+          <div class="list-item">
+            <span>${esc(a.text)}</span>
+            <span class="muted mono">${esc(a.ts)}</span>
+          </div>
+        `).join('');
+      }
+
+      function renderMobileReceived() {
+        const box = $('mobileReceivedList');
+        box.innerHTML = state.receivedMobile.map((r) => `
+          <div class="list-item">
+            <span style="overflow:hidden;text-overflow:ellipsis;">${esc(r.label)}</span>
+            ${r.url ? `<a href="${esc(r.url)}" download="${esc(r.name)}"><button type="button" style="min-height:34px;padding:4px 10px;">Save</button></a>` : ''}
+          </div>
+        `).join('');
+      }
+
+      function applyMode(mode) {
+        state.mode = mode;
+        $('desktopView').classList.toggle('hidden', mode !== 'desktop');
+        $('mobileView').classList.toggle('hidden', mode !== 'mobile');
+        $('btnModeDesktop').classList.toggle('primary', mode === 'desktop');
+        $('btnModeMobile').classList.toggle('primary', mode === 'mobile');
+        $('mobileCodeInput').value = state.code;
+        if ($('mobileTokenInput')) $('mobileTokenInput').value = state.token;
+        connectSignaling();
+      }
+
+      // ---------- EVENT BINDINGS ----------
+      $('btnModeDesktop').onclick = () => applyMode('desktop');
+      $('btnModeMobile').onclick = () => applyMode('mobile');
+      $('btnTheme').onclick = () => document.documentElement.classList.toggle('dark');
+      $('btnOpenScanner').onclick = openQrScanner;
+      $('btnOpenMirrorScanner').onclick = openQrScanner;
+      $('btnMobileScanQr').onclick = openQrScanner;
+      $('btnScanAdbQr').onclick = openQrScanner;
+      $('btnCloseScanner').onclick = closeQrScanner;
+      $('btnScannerApply').onclick = () => applyScannedQr($('scannerManualInput').value);
+      $('scannerImageInput').onchange = async (e) => {
+        const file = e.target.files && e.target.files[0];
+        if (!file || !('BarcodeDetector' in window)) return;
+        const bmp = await createImageBitmap(file);
+        const det = new BarcodeDetector({ formats: ['qr_code'] });
+        const res = await det.detect(bmp);
+        if (res && res[0]) applyScannedQr(res[0].rawValue);
+      };
+
+      $('btnRegenCode').onclick = () => {
+        state.code = randomCode();
+        state.token = randomToken();
+        if ($('mobileTokenInput')) $('mobileTokenInput').value = state.token;
+        renderPairingQr();
+        connectSignaling();
+      };
+      $('btnCopyUrl').onclick = async () => {
+        try { await navigator.clipboard.writeText($('pairUrlBox').textContent); setStatus('Pairing link copied'); } catch (_) {}
+      };
+      $('btnPairBt').onclick = triggerWebBluetoothPair;
+      $('btnMobileBtPair').onclick = triggerWebBluetoothPair;
+      $('btnBtAutoConnect').onclick = connectBluetoothBridge;
+
+      $('btnDisconnectDesktop').onclick = disconnectMirrorAndScanQr;
+      $('btnBannerStop').onclick = disconnectMirrorAndScanQr;
+      $('btnMobileDisconnect').onclick = disconnectMirrorAndScanQr;
+      $('btnMobileStartShare').onclick = requestScreenShareWithWarning;
+      $('btnScamCancel').onclick = () => { $('scamModal').classList.add('hidden'); state.pendingShareAction = null; };
+      $('btnScamConfirm').onclick = () => {
+        $('scamModal').classList.add('hidden');
+        if (state.pendingShareAction) state.pendingShareAction();
+        state.pendingShareAction = null;
+      };
+
+      $('btnMobileConnect').onclick = () => {
+        state.code = $('mobileCodeInput').value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 12) || randomCode();
+        if ($('mobileTokenInput')) {
+          const typedTok = $('mobileTokenInput').value.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 32);
+          state.token = typedTok;
+        }
+        connectSignaling();
+      };
+
+      $('btnSendDesktopFiles').onclick = () => {
+        if ($('desktopFilePicker').files.length) sendFiles($('desktopFilePicker').files);
+      };
+      $('btnMobileSendFiles').onclick = () => {
+        if ($('mobileFilePicker').files.length) sendFiles($('mobileFilePicker').files);
+      };
+      $('btnSendClipboard').onclick = () => {
+        const text = $('clipComposer').value.trim();
+        if (!text) return;
+        const item = { id: String(Date.now()), text, ts: Date.now(), from: 'Desktop' };
+        state.clipboard.unshift(item);
+        renderClipboard();
+        $('clipComposer').value = '';
+        sendAppPacket({ kind: 'clipboard', id: item.id, text });
+      };
+      $('btnMobileSendClip').onclick = () => {
+        const text = $('mobileClipInput').value.trim();
+        if (!text) return;
+        $('mobileClipInput').value = '';
+        sendAppPacket({ kind: 'clipboard', id: String(Date.now()), text });
+      };
+      $('btnWipeAllData').onclick = () => wipeEverythingForever(false);
+      $('btnMobileWipe').onclick = () => wipeEverythingForever(false);
+      $('btnClearNotifs').onclick = () => { state.alerts = []; renderAlerts(); };
+      $('btnEnableNotif').onclick = async () => {
+        if ('Notification' in window) {
+          const p = await Notification.requestPermission();
+          alertNotice(`Device notification permission: ${p}`);
+        }
+      };
+
+      // ADB keys & settings
+      function sendAdbKey(keycode) {
+        if (state.adbWs && state.adbWs.readyState === WebSocket.OPEN) {
+          state.adbWs.send(JSON.stringify({ type: 'key', keycode }));
+        }
+      }
+      $('btnKeyBack').onclick = () => sendAdbKey('KEYCODE_BACK');
+      $('btnKeyHome').onclick = () => sendAdbKey('KEYCODE_HOME');
+      $('btnKeyRecents').onclick = () => sendAdbKey('KEYCODE_APP_SWITCH');
+      $('btnKeyPower').onclick = () => sendAdbKey('KEYCODE_POWER');
+      $('btnSendRemoteText').onclick = () => {
+        const txt = $('remoteTextInput').value;
+        if (txt && state.adbWs && state.adbWs.readyState === WebSocket.OPEN) {
+          state.adbWs.send(JSON.stringify({ type: 'text', text: txt }));
+          $('remoteTextInput').value = '';
+        }
+      };
+
+      async function openAndroidSettings(target) {
+        if (!state.adbSerial) {
+          setStatus('Connect Android first via Bluetooth or ADB to jump into system settings.');
+          return;
+        }
+        await controlFetch('/api/adb/open-settings', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ serial: state.adbSerial, target }),
+        });
+      }
+      $('btnOpenPhoneCast').onclick = () => openAndroidSettings('cast');
+      $('btnOpenPhoneBt').onclick = () => openAndroidSettings('bluetooth');
+      $('btnOpenPhoneDev').onclick = () => openAndroidSettings('dev_options');
+      $('btnDesktopSmartView').onclick = launchSmartViewDesktop;
+      $('btnRingPhone').onclick = () => {
+        sendAppPacket({ kind: 'device:ring', message: 'Find Phone triggered from Laptop' });
+        setStatus('Find Phone ring ping sent.');
+      };
+      $('btnMobileRingLaptop').onclick = () => {
+        sendAppPacket({ kind: 'device:ring', message: 'Find Laptop triggered from Phone' });
+        setStatus('Find Laptop ring ping sent.');
+      };
+      $('btnMobileSmartView').onclick = () => {
+        sendAppPacket({ kind: 'smartview:connect_request', deviceName: 'Mobile Phone' });
+        if (detectPlatform() === 'android') {
+          location.href = 'intent:#Intent;action=android.settings.CAST_SETTINGS;end';
+        } else {
+          alertNotice('Open AirPlay / Screen Mirroring or System Cast Settings to start Smart View.');
+        }
+      };
+      $('btnMobileShareSettings').onclick = () => {
+        if (detectPlatform() === 'android') {
+          location.href = 'intent:#Intent;action=android.settings.CAST_SETTINGS;end';
+        } else {
+          alertNotice('Open System Settings -> Screen Recording / Cast to enable screen sharing.');
+        }
+      };
+      $('btnMobileBtSettings').onclick = () => {
+        if (detectPlatform() === 'android') {
+          location.href = 'intent:#Intent;action=android.settings.BLUETOOTH_SETTINGS;end';
+        } else {
+          alertNotice('Open Device Settings -> Bluetooth -> Pair Device.');
+        }
+      };
+
+      // Collaborative Whiteboard Drawing
+      let activeStroke = null;
+      $('btnToggleDraw').onclick = () => {
+        state.drawMode = !state.drawMode;
+        $('btnToggleDraw').textContent = state.drawMode ? 'Draw: On' : 'Draw: Off';
+        $('btnToggleDraw').classList.toggle('primary', state.drawMode);
+        renderWhiteboard();
+      };
+      $('btnClearDraw').onclick = () => {
+        state.strokes = [];
+        renderWhiteboard();
+        sendAppPacket({ kind: 'whiteboard:clear' });
+      };
+      const wbSvg = $('whiteboardSvg');
+      wbSvg.onpointerdown = (e) => {
+        if (!state.drawMode) return;
+        const r = wbSvg.getBoundingClientRect();
+        activeStroke = {
+          id: String(Date.now()),
+          color: '#14b8a6',
+          points: [{ x: Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)), y: Math.max(0, Math.min(1, (e.clientY - r.top) / r.height)) }],
+        };
+      };
+      wbSvg.onpointermove = (e) => {
+        if (!activeStroke || !state.drawMode) return;
+        const r = wbSvg.getBoundingClientRect();
+        activeStroke.points.push({ x: Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)), y: Math.max(0, Math.min(1, (e.clientY - r.top) / r.height)) });
+        renderWhiteboard();
+      };
+      wbSvg.onpointerup = () => {
+        if (!activeStroke) return;
+        const done = activeStroke;
+        activeStroke = null;
+        if (done.points.length >= 2) {
+          state.strokes.push(done);
+          renderWhiteboard();
+          sendAppPacket({ kind: 'whiteboard:stroke', stroke: done });
+        }
+      };
+
+      // Mobile Trackpad, Media Remote & URL Handoff
+      async function sendDesktopCommand(action, extra) {
+        try {
+          await controlFetch('/api/desktop/input', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(Object.assign({ action }, extra || {})),
+          });
+        } catch (_) {}
+      }
+      const pad = $('mobileTrackpad');
+      let lastPad = null;
+      let padMoved = false;
+      pad.onpointerdown = (e) => {
+        lastPad = { x: e.clientX, y: e.clientY };
+        padMoved = false;
+      };
+      pad.onpointermove = (e) => {
+        if (!lastPad) return;
+        const dx = Math.round((e.clientX - lastPad.x) * 1.8);
+        const dy = Math.round((e.clientY - lastPad.y) * 1.8);
+        if (Math.abs(dx) >= 2 || Math.abs(dy) >= 2) {
+          padMoved = true;
+          lastPad = { x: e.clientX, y: e.clientY };
+          sendDesktopCommand('delta_move', { dx, dy });
+        }
+      };
+      pad.onpointerup = () => {
+        if (lastPad && !padMoved) sendDesktopCommand('click');
+        lastPad = null;
+      };
+      $('btnRemotePrev').onclick = () => sendDesktopCommand('key', { key: 'arrow_left' });
+      $('btnRemotePlay').onclick = () => sendDesktopCommand('key', { key: 'media_play_pause' });
+      $('btnRemoteNext').onclick = () => sendDesktopCommand('key', { key: 'arrow_right' });
+      $('btnMobileSendUrl').onclick = () => {
+        const u = $('mobileOpenUrlInput').value.trim();
+        if (!/^https?:\/\//i.test(u)) return;
+        $('mobileOpenUrlInput').value = '';
+        sendAppPacket({ kind: 'device:open_url', url: u });
+      };
+
+      // 1-Tap PWA Install Handler
+      window.addEventListener('beforeinstallprompt', (e) => {
+        e.preventDefault();
+        state.deferredInstall = e;
+        $('btnInstallApp').classList.remove('hidden');
+      });
+      $('btnInstallApp').onclick = async () => {
+        if (!state.deferredInstall) return;
+        await state.deferredInstall.prompt();
+        state.deferredInstall = null;
+        $('btnInstallApp').classList.add('hidden');
+      };
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.register('/sw.js').catch(() => {});
+      }
+
+      $('btnRefreshPhoneFiles').onclick = async () => {
+        if (!state.adbSerial) {
+          $('adbFilesList').innerHTML = '<div class="muted">Connect Android first to browse /sdcard/Download.</div>';
+          return;
+        }
+        const res = await controlFetch(`/api/adb/ls?serial=${encodeURIComponent(state.adbSerial)}&path=%2Fsdcard%2FDownload`);
+        const data = await res.json();
+        const box = $('adbFilesList');
+        box.innerHTML = (data.entries || []).map((e) => `
+          <div class="list-item">
+            <span>${esc(e.name)}</span>
+            ${e.isDir ? '<span class="muted">Folder</span>' : `<button type="button" data-adb-pull="${esc(e.path)}" data-adb-name="${esc(e.name)}" style="min-height:34px;padding:4px 10px;">Download</button>`}
+          </div>
+        `).join('') || '<div class="muted">Empty folder.</div>';
+        box.querySelectorAll('[data-adb-pull]').forEach((btn) => {
+          btn.onclick = async () => {
+            const filePath = btn.getAttribute('data-adb-pull');
+            const fileName = btn.getAttribute('data-adb-name') || 'download';
+            const r = await controlFetch(`/api/adb/pull?serial=${encodeURIComponent(state.adbSerial)}&path=${encodeURIComponent(filePath)}`);
+            if (!r.ok) return;
+            const blob = await r.blob();
+            const objUrl = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = objUrl;
+            a.download = fileName;
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            setTimeout(() => URL.revokeObjectURL(objUrl), 5000);
+          };
+        });
+      };
+
+      $('btnManualAdbPair').onclick = async () => {
+        await controlFetch('/api/adb/pair', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ address: $('adbPairAddr').value, code: $('adbPairCode').value }),
+        });
+      };
+      $('btnManualAdbConnect').onclick = async () => {
+        const res = await controlFetch('/api/adb/connect', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ address: $('adbPairAddr').value }),
+        });
+        const data = await res.json();
+        const ready = (data.devices || []).find((d) => d.state === 'device');
+        if (ready) startAdbMirror(ready.serial, ready.width || 1080, ready.height || 2400);
+      };
+
+      // Tabs
+      document.querySelectorAll('.tab-btn').forEach((btn) => {
+        btn.onclick = () => {
+          const target = btn.getAttribute('data-tab');
+          document.querySelectorAll('.tab-btn').forEach((b) => b.classList.toggle('active', b === btn));
+          ['files', 'clipboard', 'alerts', 'adb'].forEach((t) => {
+            $(`tab-${t}`).classList.toggle('hidden', t !== target);
+          });
+        };
+      });
+
+      // TURN Relay persistence
+      try {
+        const savedTurn = JSON.parse(localStorage.getItem('localdesk_turn_config') || '{}');
+        if (savedTurn.urls || savedTurn.url) $('turnUrlInput').value = savedTurn.urls || savedTurn.url;
+        if (savedTurn.username) $('turnUserInput').value = savedTurn.username;
+        if (savedTurn.credential) $('turnCredInput').value = savedTurn.credential;
+      } catch (_) {}
+      $('btnSaveTurn').onclick = () => {
+        const cfg = {
+          urls: $('turnUrlInput').value.trim(),
+          username: $('turnUserInput').value.trim(),
+          credential: $('turnCredInput').value,
+        };
+        try {
+          if (cfg.urls) localStorage.setItem('localdesk_turn_config', JSON.stringify(cfg));
+          else localStorage.removeItem('localdesk_turn_config');
+        } catch (_) {}
+        setStatus(cfg.urls ? 'TURN relay saved for next session' : 'TURN relay cleared');
+      };
+
+      // Boot
+      renderPairingQr();
+      renderDesktopFiles();
+      renderClipboard();
+      renderAlerts();
+      fetchControlToken().catch(() => {});
+      applyMode(state.mode);
+      refreshBluetoothStatus();
+      setInterval(refreshBluetoothStatus, 10000);
+    })();
+  </script>
+</body>
+</html>

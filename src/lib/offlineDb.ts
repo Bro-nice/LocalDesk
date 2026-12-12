@@ -1,6 +1,6 @@
 import { BridgeEvent, ClipboardItem, FileTransferItem, NotificationItem, SavedDevice } from '../types/bridge';
 
-const DB_NAME = 'AirDeskOfflineDB';
+const DB_NAME = 'LocalDeskOfflineDB';
 const DB_VERSION = 2;
 
 export interface QueuedPacket {
@@ -239,5 +239,12 @@ export async function purgeAllStoredData(): Promise<void> {
     });
   } catch {
     // Ignore IndexedDB error
+  }
+  try {
+    if (typeof indexedDB !== 'undefined') {
+      indexedDB.deleteDatabase('AirDeskOfflineDB');
+    }
+  } catch {
+    // Ignore legacy cleanup error
   }
 }

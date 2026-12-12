@@ -133,3 +133,17 @@ export function launchDeviceSettingsUri(uri: string | null): boolean {
     return false;
   }
 }
+
+export function launchAndroidSmartView(): void {
+  if (typeof window === 'undefined') return;
+  launchDeviceSettingsUri('intent:#Intent;action=android.settings.CAST_SETTINGS;end');
+  window.setTimeout(() => {
+    launchDeviceSettingsUri('intent:#Intent;action=android.settings.WIFI_DISPLAY_SETTINGS;end');
+  }, 350);
+}
+
+export function getDesktopSmartViewReceiverUri(os: DeviceOsKind): string | null {
+  if (os === 'windows') return 'ms-settings:projected-display';
+  if (os === 'macos') return 'x-apple.systempreferences:com.apple.AirDrop-Handoff-Settings.extension';
+  return null;
+}

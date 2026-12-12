@@ -1,47 +1,66 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ArrowLeft,
   Bell,
+  Bluetooth,
   Camera,
+  Cast,
   Check,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   Copy,
   Download,
+  Eraser,
+  ExternalLink,
   EyeOff,
   FileUp,
+  Flashlight,
   FolderOpen,
+  Gamepad2,
+  Image as ImageIcon,
   Lock,
   LogOut,
-  MessageSquare,
   MonitorSmartphone,
-  Phone,
+  MousePointer,
+  PenTool,
   PhoneIncoming,
   PhoneOff,
+  Play,
+  QrCode,
   RefreshCw,
   Send,
   ShieldCheck,
+  SkipBack,
+  SkipForward,
   Smartphone,
-  StickyNote,
   StopCircle,
   SwitchCamera,
   Trash2,
+  Volume1,
+  Volume2,
+  VolumeX,
   WifiOff,
   X,
 } from 'lucide-react';
 import { sha256Hex } from '../lib/crypto';
-import { launchDeviceSettingsUri } from '../lib/deviceSettings';
+import { launchAndroidSmartView, launchDeviceSettingsUri } from '../lib/deviceSettings';
 import { showDeviceNotification } from '../lib/deviceNotifications';
+import { useBluetoothBridge } from '../lib/useBluetoothBridge';
 import { useBridgeClient } from '../lib/useBridgeClient';
 import { usePWAInstall } from '../lib/usePWAInstall';
-import { BridgeEvent, LaserPoint } from '../types/bridge';
+import { BridgeEvent } from '../types/bridge';
 import { InstallAppModal } from './InstallAppModal';
+import { MobileGamepad } from './MobileGamepad';
+import { QrScannerModal } from './QrScannerModal';
 import { ScamWarningModal } from './ScamWarningModal';
 import { ShareScreenSetting } from './ShareScreenSetting';
 
 interface MobileCompanionProps {
   initialRoomCode: string;
+  initialSessionToken?: string;
   downloadAppUrl?: string;
   initialOpenInstall?: boolean;
+  initialAutoShare?: boolean;
   onSwitchToDesktop: () => void;
 }
 
@@ -52,14 +71,20 @@ function detectMobilePlatform(): 'android' | 'ios' {
 
 function getOrCreatePermanentId(): string {
   if (typeof localStorage === 'undefined') return '849-201-374';
-  const existing = localStorage.getItem('airdesk_permanent_id');
-  if (existing && /^\d{3}-\d{3}-\d{3}$/.test(existing)) return existing;
+  const existing =
+    localStorage.getItem('localdesk_permanent_id') ||
+    localStorage.getItem('airdesk_permanent_id');
+  if (existing && /^\d{3}-\d{3}-\d{3}$/.test(existing)) {
+    localStorage.setItem('localdesk_permanent_id', existing);
+    localStorage.removeItem('airdesk_permanent_id');
+    return existing;
+  }
   const nums = new Uint32Array(3);
   crypto.getRandomValues(nums);
   const id = Array.from(nums)
     .map((n) => String(100 + (n % 900)))
     .join('-');
-  localStorage.setItem('airdesk_permanent_id', id);
+  localStorage.setItem('localdesk_permanent_id', id);
   return id;
 }
 
@@ -75,62 +100,81 @@ function formatSpeed(bps: number): string {
   return `${(bps / (1024 * 1024)).toFixed(1)} MB/s`;
 }
 
-type CompanionTab = 'connect' | 'mirror' | 'files' | 'alerts';
-type MobileApp = 'home' | 'notes' | 'messages' | 'files' | 'dialer';
+type CompanionTab = 'connect' | 'mirror' | 'games' | 'files' | 'alerts';
 
 export const MobileCompanion: React.FC<MobileCompanionProps> = ({
   initialRoomCode,
+  initialSessionToken = '',
   downloadAppUrl,
   initialOpenInstall = false,
+  initialAutoShare = false,
   onSwitchToDesktop,
 }) => {
   const permanentId = useMemo(() => getOrCreatePermanentId(), []);
   const pwa = usePWAInstall();
   const [installModalOpen, setInstallModalOpen] = useState(initialOpenInstall);
-  const [activeTab, setActiveTab] = useState<CompanionTab>('connect');
+  const [activeTab, setActiveTab] = useState<CompanionTab>(initialAutoShare ? 'mirror' : 'connect');
   const [roomCode, setRoomCode] = useState(initialRoomCode);
   const [roomInput, setRoomInput] = useState(initialRoomCode);
+  const [sessionToken, setSessionToken] = useState(initialSessionToken);
+  const [passkeyInput, setPasskeyInput] = useState(initialSessionToken);
   const [requireApproval, setRequireApproval] = useState(false);
   const [unattendedPass, setUnattendedPass] = useState('');
   const [unattendedHash, setUnattendedHash] = useState<string | undefined>(undefined);
   const [chatInput, setChatInput] = useState('');
-  const [activeApp, setActiveApp] = useState<MobileApp>('home');
-  const [noteDraft, setNoteDraft] = useState(
-    'Ready for direct keyboard & trackpad control.\nDrag any file onto your laptop mirror window to send directly here.'
-  );
-  const [cursor, setCursor] = useState<{ x: number; y: number; visible: boolean }>({
-    x: 0.5,
-    y: 0.5,
-    visible: false,
-  });
-  const [tapRipple, setTapRipple] = useState<{ x: number; y: number; id: string } | null>(null);
   const [clipInput, setClipInput] = useState('');
   const [copiedClipId, setCopiedClipId] = useState<string | null>(null);
   const [mirrorError, setMirrorError] = useState<string | null>(null);
   const [mirrorType, setMirrorType] = useState<'none' | 'screen' | 'camera'>('none');
   const [cameraFacing, setCameraFacing] = useState<'environment' | 'user'>('environment');
-  const [mirrorRequestNotice, setMirrorRequestNotice] = useState<'screen' | 'camera' | null>(null);
+  const [mirrorRequestNotice, setMirrorRequestNotice] = useState<'screen' | 'camera' | null>(
+    initialAutoShare ? 'screen' : null
+  );
   const [fileFilter, setFileFilter] = useState<'all' | 'inbound' | 'outbound'>('all');
   const [scamWarningOpen, setScamWarningOpen] = useState(false);
+  const [qrScannerOpen, setQrScannerOpen] = useState(false);
   const [androidMirrorSetupOpen, setAndroidMirrorSetupOpen] = useState(false);
   const [showConnectAdvanced, setShowConnectAdvanced] = useState(false);
   const [showAdbFirstPair, setShowAdbFirstPair] = useState(false);
+  const [showManualAdbEntry, setShowManualAdbEntry] = useState(false);
   const [showDeviceSettings, setShowDeviceSettings] = useState(false);
-  const [showCompanionSurface, setShowCompanionSurface] = useState(false);
-  const [adbConnectAddr, setAdbConnectAddr] = useState(() =>
-    typeof localStorage !== 'undefined' ? localStorage.getItem('airdesk_last_adb_ip') || '' : ''
-  );
+  const [pcControlActive, setPcControlActive] = useState(true);
+  const [reverseDrawMode, setReverseDrawMode] = useState(false);
+  const [activeReverseStroke, setActiveReverseStroke] = useState<{
+    id: string;
+    color: string;
+    points: Array<{ x: number; y: number }>;
+  } | null>(null);
+  const [pcTypeDraft, setPcTypeDraft] = useState('');
+  const [urlDraft, setUrlDraft] = useState('');
+  const [torchOn, setTorchOn] = useState(false);
+  const [smartViewMessage, setSmartViewMessage] = useState<string | null>(null);
+  const [adbConnectAddr, setAdbConnectAddr] = useState(() => {
+    if (typeof localStorage === 'undefined') return '';
+    const v =
+      localStorage.getItem('localdesk_last_adb_ip') ||
+      localStorage.getItem('airdesk_last_adb_ip') ||
+      '';
+    if (v) {
+      localStorage.setItem('localdesk_last_adb_ip', v);
+      localStorage.removeItem('airdesk_last_adb_ip');
+    }
+    return v;
+  });
   const [adbPairAddr, setAdbPairAddr] = useState('');
   const [adbPairCode, setAdbPairCode] = useState('');
   const [adbRemoteStatus, setAdbRemoteStatus] = useState<{ ok: boolean; message: string } | null>(null);
   const [adbSending, setAdbSending] = useState(false);
 
+  const pendingAutoShareRef = useRef<boolean>(initialAutoShare);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const screenBoxRef = useRef<HTMLDivElement | null>(null);
+  const clipImgInputRef = useRef<HTMLInputElement | null>(null);
   const reverseVideoRef = useRef<HTMLVideoElement | null>(null);
   const localPreviewRef = useRef<HTMLVideoElement | null>(null);
+  const trackpadLastRef = useRef<{ x: number; y: number; moved: boolean; ts: number } | null>(null);
   const platform = useMemo(() => detectMobilePlatform(), []);
   const deviceName = platform === 'ios' ? 'iPhone' : 'Android Phone';
+  const bt = useBluetoothBridge('server', { autoPoll: false });
 
   useEffect(() => {
     if (!unattendedPass.trim()) {
@@ -145,65 +189,7 @@ export const MobileCompanion: React.FC<MobileCompanionProps> = ({
 
   const handleRemoteEvent = (event: BridgeEvent) => {
     switch (event.kind) {
-      case 'input:cursor':
-        setCursor({ x: event.x, y: event.y, visible: event.visible });
-        break;
-      case 'input:tap': {
-        setTapRipple({ x: event.x, y: event.y, id: crypto.randomUUID() });
-        setTimeout(() => setTapRipple(null), 500);
-        const box = screenBoxRef.current?.getBoundingClientRect();
-        if (box) {
-          const clientX = box.left + event.x * box.width;
-          const clientY = box.top + event.y * box.height;
-          const el = document.elementFromPoint(clientX, clientY) as HTMLElement | null;
-          if (el && screenBoxRef.current?.contains(el)) {
-            el.click();
-          }
-        }
-        break;
-      }
-      case 'input:swipe':
-        if (event.gesture === 'home' || event.gesture === 'edge-back') {
-          setActiveApp('home');
-        } else if (screenBoxRef.current) {
-          const dy = (event.startY - event.endY) * 320;
-          screenBoxRef.current.scrollBy({ top: dy, behavior: 'smooth' });
-        }
-        break;
-      case 'input:scroll':
-        if (screenBoxRef.current) {
-          screenBoxRef.current.scrollBy({ top: event.deltaY });
-        }
-        break;
-      case 'input:key':
-        if (event.action === 'home' || event.action === 'back') {
-          setActiveApp('home');
-        } else if (event.action === 'text' && event.text) {
-          setActiveApp('notes');
-          setNoteDraft((t) => t + event.text);
-        } else if (event.action === 'backspace') {
-          setNoteDraft((t) => t.slice(0, -1));
-        } else if (event.action === 'enter') {
-          setNoteDraft((t) => t + '\n');
-        }
-        break;
-      case 'screen:sync':
-        if (
-          event.activeApp === 'home' ||
-          event.activeApp === 'notes' ||
-          event.activeApp === 'messages' ||
-          event.activeApp === 'files' ||
-          event.activeApp === 'dialer'
-        ) {
-          setActiveApp(event.activeApp);
-        }
-        if (typeof event.noteDraft === 'string') {
-          setNoteDraft(event.noteDraft);
-        }
-        break;
       case 'screen:request_mirror':
-        // Browsers require a direct user tap before getDisplayMedia/getUserMedia;
-        // jump straight to Mirror tab and highlight the 1-tap allow card.
         setMirrorError(null);
         setMirrorRequestNotice(event.mode);
         setActiveTab('mirror');
@@ -218,6 +204,7 @@ export const MobileCompanion: React.FC<MobileCompanionProps> = ({
   const bridge = useBridgeClient({
     role: 'mobile',
     roomCode,
+    sessionToken,
     deviceName,
     platform,
     unattendedPasswordHash: unattendedHash,
@@ -243,15 +230,75 @@ export const MobileCompanion: React.FC<MobileCompanionProps> = ({
     }
   }, [bridge.localStream]);
 
-  const navigateApp = (app: MobileApp) => {
-    setActiveApp(app);
-    bridge.sendEvent({
-      kind: 'screen:sync',
-      activeApp: app,
-      noteDraft,
-      locked: false,
-      controlCenterOpen: false,
-    });
+  const stopMirror = async () => {
+    bridge.localStream?.getTracks().forEach((t) => t.stop());
+    await bridge.attachMediaStream(null, 'none');
+    setMirrorType('none');
+    setTorchOn(false);
+    setMirrorRequestNotice(null);
+  };
+
+  useEffect(() => {
+    if (bridge.stage === 'connected' && pendingAutoShareRef.current && mirrorType === 'none') {
+      pendingAutoShareRef.current = false;
+      setActiveTab('mirror');
+      setMirrorRequestNotice('screen');
+      setScamWarningOpen(true);
+    }
+  }, [bridge.stage, mirrorType]);
+
+  const handleDisconnect = () => {
+    void stopMirror();
+    bt.disconnectBluetooth();
+    bridge.disconnect();
+    setAndroidMirrorSetupOpen(false);
+    setActiveTab('connect');
+    setQrScannerOpen(true);
+  };
+
+  const triggerBluetoothMirror = async () => {
+    const btPromise =
+      bt.webBtSupported && !bt.connectedDevice ? bt.pairWebBluetooth() : Promise.resolve(null);
+    setAdbSending(true);
+    setAdbRemoteStatus(null);
+    const gattRes = await btPromise;
+    await bridge.sendEvent(
+      {
+        kind: 'bluetooth:mirror_request',
+        deviceName: gattRes?.device?.name || bt.connectedDevice?.name || deviceName,
+      },
+      { queueIfOffline: false }
+    );
+    window.setTimeout(() => setAdbSending(false), 5000);
+  };
+
+  const triggerSmartViewConnect = async () => {
+    if (platform === 'android') {
+      launchAndroidSmartView();
+      setSmartViewMessage(
+        'Opening Smart View / Cast panel. Select your laptop wireless display to mirror natively.'
+      );
+    } else {
+      setSmartViewMessage('Open Control Center → Screen Mirroring and select your laptop receiver.');
+    }
+    await bridge.sendEvent(
+      { kind: 'smartview:connect_request', deviceName },
+      { queueIfOffline: false }
+    );
+  };
+
+  const toggleTorch = async () => {
+    const track = bridge.localStream?.getVideoTracks()[0];
+    if (!track) return;
+    const next = !torchOn;
+    try {
+      await track.applyConstraints({
+        advanced: [{ torch: next } as unknown as MediaTrackConstraintSet],
+      });
+      setTorchOn(next);
+    } catch {
+      setMirrorError('Camera flash / torch control unsupported on this browser.');
+    }
   };
 
   const startConfirmedScreenShare = async () => {
@@ -260,13 +307,13 @@ export const MobileCompanion: React.FC<MobileCompanionProps> = ({
     await bridge.requestDeviceNotifications();
     void showDeviceNotification('Screen Share Security Reminder', {
       body: 'Never share your screen, banking apps, or OTP codes with strangers or unsolicited callers.',
-      tag: 'airdesk-scam-warning',
+      tag: 'localdesk-scam-warning',
     });
 
     try {
       if (!navigator.mediaDevices?.getDisplayMedia) {
-        // Open seamless RustDesk-style Android full-OS Wireless ADB handoff without scary error popups
         setAndroidMirrorSetupOpen(true);
+        void bridge.sendEvent({ kind: 'bluetooth:mirror_request', deviceName }, { queueIfOffline: false });
         return;
       }
       bridge.localStream?.getTracks().forEach((t) => t.stop());
@@ -284,6 +331,7 @@ export const MobileCompanion: React.FC<MobileCompanionProps> = ({
     } catch (err) {
       if (platform === 'android') {
         setAndroidMirrorSetupOpen(true);
+        void bridge.sendEvent({ kind: 'bluetooth:mirror_request', deviceName }, { queueIfOffline: false });
       } else {
         setMirrorError(err instanceof Error ? err.message : 'Unable to start screen mirror');
       }
@@ -299,7 +347,7 @@ export const MobileCompanion: React.FC<MobileCompanionProps> = ({
     const conn = adbConnectAddr.trim();
     if (!conn) return;
     if (typeof localStorage !== 'undefined') {
-      localStorage.setItem('airdesk_last_adb_ip', conn);
+      localStorage.setItem('localdesk_last_adb_ip', conn);
     }
     setAdbSending(true);
     setAdbRemoteStatus(null);
@@ -338,13 +386,6 @@ export const MobileCompanion: React.FC<MobileCompanionProps> = ({
     await startCameraMirror(next);
   };
 
-  const stopMirror = async () => {
-    bridge.localStream?.getTracks().forEach((t) => t.stop());
-    await bridge.attachMediaStream(null, 'none');
-    setMirrorType('none');
-    setMirrorRequestNotice(null);
-  };
-
   const unreadAlertsCount =
     bridge.notifications.length + (bridge.activeSharingNotice ? 1 : 0);
   const visibleFiles = bridge.fileTransfers.filter((f) =>
@@ -369,23 +410,13 @@ export const MobileCompanion: React.FC<MobileCompanionProps> = ({
           </span>
         </div>
 
-        <div className="flex items-center gap-1.5 shrink-0">
-          {!pwa.isInstalled && (
-            <button
-              type="button"
-              onClick={() => setInstallModalOpen(true)}
-              className="min-h-[36px] px-2.5 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 hover:border-teal-500 flex items-center gap-1 whitespace-nowrap"
-            >
-              <Download className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />
-              Install
-            </button>
-          )}
+        <div className="flex items-center shrink-0">
           {bridge.stage === 'connected' ||
           bridge.stage === 'waiting-peer' ||
           bridge.stage === 'handshaking' ? (
             <button
               type="button"
-              onClick={bridge.disconnect}
+              onClick={handleDisconnect}
               className="min-h-[36px] px-3 py-1.5 text-xs font-medium rounded-lg bg-rose-600 hover:bg-rose-500 text-white flex items-center gap-1.5 whitespace-nowrap"
             >
               <LogOut className="w-3.5 h-3.5" />
@@ -401,17 +432,64 @@ export const MobileCompanion: React.FC<MobileCompanionProps> = ({
               Reconnect
             </button>
           )}
-          <button
-            type="button"
-            onClick={onSwitchToDesktop}
-            className="min-h-[36px] px-2.5 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
-          >
-            Desktop
-          </button>
         </div>
       </header>
 
       <main className="flex-1 max-w-lg w-full mx-auto px-4 pt-4 space-y-4">
+        {/* Find / Locate Ring Alert */}
+        {bridge.ringingAlert && (
+          <section className="rounded-2xl border border-amber-500/60 bg-amber-500/15 p-3.5 flex items-center justify-between gap-3 text-xs text-amber-950 dark:text-amber-100">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <Volume2 className="w-4 h-4 shrink-0 text-amber-600 dark:text-amber-400" />
+              <div className="min-w-0">
+                <div className="font-semibold">Locate Alert from {bridge.ringingAlert.fromDevice}</div>
+                <div className="text-[11px] opacity-85">Your laptop is ringing this device.</div>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={bridge.dismissRingAlert}
+              className="px-3 py-1.5 rounded-xl bg-amber-600 text-white text-xs font-semibold shrink-0"
+            >
+              Stop Ring
+            </button>
+          </section>
+        )}
+
+        {/* Remote URL Handoff Banner */}
+        {bridge.pendingOpenUrl && (
+          <section className="rounded-2xl border border-teal-500/50 bg-white dark:bg-[#12191C] p-3.5 flex items-center justify-between gap-3 text-xs">
+            <div className="min-w-0">
+              <div className="font-semibold text-slate-900 dark:text-white flex items-center gap-1.5">
+                <ExternalLink className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400 shrink-0" />
+                Link from {bridge.pendingOpenUrl.fromDevice}
+              </div>
+              <div className="text-[11px] font-mono text-slate-500 truncate mt-0.5">
+                {bridge.pendingOpenUrl.url}
+              </div>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <a
+                href={bridge.pendingOpenUrl.url}
+                target="_blank"
+                rel="noreferrer"
+                onClick={bridge.dismissPendingOpenUrl}
+                className="px-3 py-1.5 rounded-xl bg-teal-600 text-white text-xs font-semibold"
+              >
+                Open
+              </a>
+              <button
+                type="button"
+                onClick={bridge.dismissPendingOpenUrl}
+                className="p-1.5 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                aria-label="Dismiss Link"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </section>
+        )}
+
         {/* Persistent Active Data Sharing Notice (kept visible whenever sharing anything) */}
         {bridge.activeSharingNotice && (
           <section className="rounded-2xl border border-teal-500/40 bg-teal-500/10 p-3.5 flex items-center justify-between gap-3 text-xs text-teal-900 dark:text-teal-100">
@@ -495,42 +573,94 @@ export const MobileCompanion: React.FC<MobileCompanionProps> = ({
                 <span className="font-mono text-slate-500 uppercase">{platform}</span>
               </div>
 
+              <div className="grid grid-cols-1 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setQrScannerOpen(true)}
+                  className="w-full min-h-[48px] px-4 py-2.5 rounded-xl bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold flex items-center justify-center gap-2 whitespace-nowrap"
+                >
+                  <QrCode className="w-4 h-4" />
+                  Scan Laptop QR to Connect &amp; Share
+                </button>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void triggerSmartViewConnect()}
+                    className="min-h-[44px] px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 hover:border-teal-500 text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap"
+                  >
+                    <Cast className="w-4 h-4 text-teal-600 dark:text-teal-400" />
+                    Smart View
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void triggerBluetoothMirror()}
+                    className="min-h-[44px] px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 hover:border-teal-500 text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap"
+                  >
+                    <Bluetooth className="w-4 h-4 text-teal-600 dark:text-teal-400" />
+                    {bt.connectedDevice ? bt.connectedDevice.name : 'Bluetooth'}
+                  </button>
+                </div>
+              </div>
+              {smartViewMessage && (
+                <p className="text-[11px] text-teal-700 dark:text-teal-300 leading-snug">
+                  {smartViewMessage}
+                </p>
+              )}
+              {bt.btMessage && (
+                <p className="text-[11px] text-teal-700 dark:text-teal-300 leading-snug">
+                  {bt.btMessage}
+                </p>
+              )}
+
               <form
                 onSubmit={(e) => {
                   e.preventDefault();
                   const clean = roomInput.trim().toUpperCase();
                   if (!clean) return;
+                  const cleanKey = passkeyInput.trim();
+                  if (cleanKey !== sessionToken) {
+                    setSessionToken(cleanKey);
+                  }
                   if (clean !== roomCode) {
                     setRoomCode(clean);
                   } else if (bridge.stage === 'disconnected') {
                     bridge.reconnect();
                   }
                 }}
-                className="flex items-center gap-2"
+                className="space-y-2"
               >
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={roomInput}
+                    onChange={(e) => setRoomInput(e.target.value.toUpperCase())}
+                    placeholder="Enter code (e.g. K7M9-P4X2)"
+                    className="flex-1 min-h-[44px] px-3 py-2 text-sm font-mono tracking-wider uppercase rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
+                  />
+                  {bridge.stage === 'connected' ? (
+                    <button
+                      type="button"
+                      onClick={handleDisconnect}
+                      className="min-h-[44px] px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-medium whitespace-nowrap"
+                    >
+                      Disconnect
+                    </button>
+                  ) : (
+                    <button
+                      type="submit"
+                      className="min-h-[44px] px-4 py-2 rounded-xl bg-teal-600 hover:bg-teal-500 text-white text-xs font-medium whitespace-nowrap"
+                    >
+                      Connect
+                    </button>
+                  )}
+                </div>
                 <input
                   type="text"
-                  value={roomInput}
-                  onChange={(e) => setRoomInput(e.target.value.toUpperCase())}
-                  placeholder="Enter code (e.g. K7M9-P4X2)"
-                  className="flex-1 min-h-[44px] px-3 py-2 text-sm font-mono tracking-wider uppercase rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
+                  value={passkeyInput}
+                  onChange={(e) => setPasskeyInput(e.target.value.trim())}
+                  placeholder="Pairing passkey (auto-filled when scanning QR)"
+                  className="w-full min-h-[38px] px-3 py-1.5 text-xs font-mono rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
                 />
-                {bridge.stage === 'connected' ? (
-                  <button
-                    type="button"
-                    onClick={bridge.disconnect}
-                    className="min-h-[44px] px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-medium whitespace-nowrap"
-                  >
-                    Disconnect
-                  </button>
-                ) : (
-                  <button
-                    type="submit"
-                    className="min-h-[44px] px-4 py-2 rounded-xl bg-teal-600 hover:bg-teal-500 text-white text-xs font-medium whitespace-nowrap"
-                  >
-                    Connect
-                  </button>
-                )}
               </form>
 
               {bridge.roomError && (
@@ -604,6 +734,14 @@ export const MobileCompanion: React.FC<MobileCompanionProps> = ({
                         className="flex-1 min-h-[40px] px-2.5 py-1.5 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 focus:outline-none focus:border-teal-500"
                       />
                     </div>
+                    <button
+                      type="button"
+                      onClick={onSwitchToDesktop}
+                      className="w-full min-h-[40px] px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 hover:border-teal-500 text-slate-700 dark:text-slate-200 text-xs font-medium flex items-center justify-center gap-1.5"
+                    >
+                      <MonitorSmartphone className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />
+                      Switch to Desktop Host View
+                    </button>
                     <button
                       type="button"
                       onClick={async () => {
@@ -699,13 +837,22 @@ export const MobileCompanion: React.FC<MobileCompanionProps> = ({
                       Share Camera
                     </button>
                   </div>
+                  <button
+                    type="button"
+                    onClick={() => void triggerSmartViewConnect()}
+                    className="w-full min-h-[44px] px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 hover:border-teal-500 text-xs font-medium flex items-center justify-center gap-2 whitespace-nowrap"
+                  >
+                    <Cast className="w-4 h-4 text-teal-600 dark:text-teal-400" />
+                    Connect Directly via Smart View / Cast
+                  </button>
 
-                  {/* Clean 1-Input Android Wireless ADB Handoff (shown when Share Screen is tapped on Android) */}
+                  {/* Zero-IP Bluetooth Screen Mirror & Control Panel */}
                   {androidMirrorSetupOpen && (
                     <div className="rounded-xl border border-teal-500/35 bg-teal-500/5 p-3.5 space-y-3 text-xs">
                       <div className="flex items-center justify-between gap-2">
-                        <span className="font-semibold text-slate-900 dark:text-white">
-                          Full Android Screen Mirror
+                        <span className="font-semibold text-slate-900 dark:text-white flex items-center gap-1.5">
+                          <Bluetooth className="w-4 h-4 text-teal-600 dark:text-teal-400" />
+                          Native Android &amp; Bluetooth PAN Setup
                         </span>
                         <button
                           type="button"
@@ -717,64 +864,46 @@ export const MobileCompanion: React.FC<MobileCompanionProps> = ({
                         </button>
                       </div>
 
-                      <button
-                        type="button"
-                        onClick={() =>
-                          launchDeviceSettingsUri(
-                            'intent:#Intent;action=android.settings.APPLICATION_DEVELOPMENT_SETTINGS;end'
-                          )
-                        }
-                        className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-teal-500/40 bg-white dark:bg-slate-900 text-teal-700 dark:text-teal-300 font-medium text-xs"
-                      >
-                        1. Open Wireless Debugging Settings
-                      </button>
-
-                      <form onSubmit={sendWirelessAdbToDesktop} className="space-y-2">
-                        <input
-                          type="text"
-                          value={adbConnectAddr}
-                          onChange={(e) => setAdbConnectAddr(e.target.value)}
-                          placeholder="2. Enter IP:Port shown (e.g. 192.168.1.42:37845)"
-                          className="w-full min-h-[44px] px-3 py-2 text-xs font-mono rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
-                        />
-
+                      <div className="space-y-2">
+                        <div className="grid grid-cols-2 gap-2">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              launchDeviceSettingsUri(
+                                'intent:#Intent;action=android.settings.BLUETOOTH_SETTINGS;end'
+                              )
+                            }
+                            className="min-h-[42px] px-3 py-2 rounded-xl border border-teal-500/40 bg-white dark:bg-slate-900 text-teal-700 dark:text-teal-300 font-medium text-xs"
+                          >
+                            1. Pair Bluetooth
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              launchDeviceSettingsUri(
+                                'intent:#Intent;action=android.settings.TETHER_SETTINGS;end'
+                              )
+                            }
+                            className="min-h-[42px] px-3 py-2 rounded-xl border border-teal-500/40 bg-white dark:bg-slate-900 text-teal-700 dark:text-teal-300 font-medium text-xs"
+                          >
+                            2. BT Tethering On
+                          </button>
+                        </div>
                         <button
                           type="button"
-                          onClick={() => setShowAdbFirstPair((v) => !v)}
-                          className="text-[11px] text-teal-700 dark:text-teal-300 underline"
+                          onClick={() => void triggerBluetoothMirror()}
+                          disabled={adbSending}
+                          className="w-full min-h-[46px] px-4 py-2 rounded-xl bg-teal-600 hover:bg-teal-500 disabled:opacity-50 text-white text-xs font-semibold flex items-center justify-center gap-1.5"
                         >
-                          {showAdbFirstPair
-                            ? 'Hide 6-digit pairing code'
-                            : 'First time? Enter 6-digit pairing code'}
+                          <Bluetooth className="w-4 h-4" />
+                          {adbSending
+                            ? 'Linking Bluetooth PAN...'
+                            : '3. Link & Mirror via Bluetooth PAN'}
                         </button>
-
-                        {showAdbFirstPair && (
-                          <div className="grid grid-cols-2 gap-2">
-                            <input
-                              type="text"
-                              value={adbPairAddr}
-                              onChange={(e) => setAdbPairAddr(e.target.value)}
-                              placeholder="Pair IP:Port"
-                              className="min-h-[40px] px-2.5 py-1.5 text-xs font-mono rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
-                            />
-                            <input
-                              type="text"
-                              value={adbPairCode}
-                              onChange={(e) => setAdbPairCode(e.target.value)}
-                              placeholder="6-digit code"
-                              className="min-h-[40px] px-2.5 py-1.5 text-xs font-mono rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
-                            />
-                          </div>
-                        )}
-
-                        <button
-                          type="submit"
-                          disabled={adbSending || !adbConnectAddr.trim()}
-                          className="w-full min-h-[46px] px-4 py-2 rounded-xl bg-teal-600 hover:bg-teal-500 disabled:opacity-50 text-white text-xs font-semibold"
-                        >
-                          {adbSending ? 'Connecting to Laptop...' : '3. Start Mirror on Laptop'}
-                        </button>
-                      </form>
+                        <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
+                          Android browsers block OS-wide screen capture on HTTP/mobile webviews. Turn on Bluetooth Tethering (PAN) or use the LocalDesk Native Android App (Install menu) for full system mirroring &amp; touch control.
+                        </p>
+                      </div>
 
                       {adbRemoteStatus && (
                         <p
@@ -786,6 +915,63 @@ export const MobileCompanion: React.FC<MobileCompanionProps> = ({
                         >
                           {adbRemoteStatus.message}
                         </p>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={() => setShowManualAdbEntry((v) => !v)}
+                        className="text-[11px] text-slate-500 dark:text-slate-400 underline"
+                      >
+                        {showManualAdbEntry ? 'Hide manual fallback' : 'Advanced manual fallback'}
+                      </button>
+
+                      {showManualAdbEntry && (
+                        <form onSubmit={sendWirelessAdbToDesktop} className="space-y-2 pt-1">
+                          <input
+                            type="text"
+                            value={adbConnectAddr}
+                            onChange={(e) => setAdbConnectAddr(e.target.value)}
+                            placeholder="IP:Port shown (e.g. 192.168.1.42:37845)"
+                            className="w-full min-h-[44px] px-3 py-2 text-xs font-mono rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
+                          />
+
+                          <button
+                            type="button"
+                            onClick={() => setShowAdbFirstPair((v) => !v)}
+                            className="text-[11px] text-teal-700 dark:text-teal-300 underline"
+                          >
+                            {showAdbFirstPair
+                              ? 'Hide 6-digit pairing code'
+                              : 'First time? Enter 6-digit pairing code'}
+                          </button>
+
+                          {showAdbFirstPair && (
+                            <div className="grid grid-cols-2 gap-2">
+                              <input
+                                type="text"
+                                value={adbPairAddr}
+                                onChange={(e) => setAdbPairAddr(e.target.value)}
+                                placeholder="Pair IP:Port"
+                                className="min-h-[40px] px-2.5 py-1.5 text-xs font-mono rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
+                              />
+                              <input
+                                type="text"
+                                value={adbPairCode}
+                                onChange={(e) => setAdbPairCode(e.target.value)}
+                                placeholder="6-digit code"
+                                className="min-h-[40px] px-2.5 py-1.5 text-xs font-mono rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
+                              />
+                            </div>
+                          )}
+
+                          <button
+                            type="submit"
+                            disabled={adbSending || !adbConnectAddr.trim()}
+                            className="w-full min-h-[44px] px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:border-teal-500 disabled:opacity-50 text-xs font-semibold"
+                          >
+                            Connect Manually
+                          </button>
+                        </form>
                       )}
                     </div>
                   )}
@@ -801,14 +987,28 @@ export const MobileCompanion: React.FC<MobileCompanionProps> = ({
                   />
                   <div className="flex items-center gap-2">
                     {mirrorType === 'camera' && (
-                      <button
-                        type="button"
-                        onClick={flipCamera}
-                        className="min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-medium flex items-center justify-center gap-1.5 whitespace-nowrap"
-                      >
-                        <SwitchCamera className="w-4 h-4" />
-                        Flip Cam
-                      </button>
+                      <>
+                        <button
+                          type="button"
+                          onClick={flipCamera}
+                          className="min-h-[44px] px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-medium flex items-center justify-center gap-1.5 whitespace-nowrap"
+                        >
+                          <SwitchCamera className="w-4 h-4" />
+                          Flip
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void toggleTorch()}
+                          className={`min-h-[44px] px-3 py-2 rounded-xl border text-xs font-medium flex items-center justify-center gap-1.5 whitespace-nowrap ${
+                            torchOn
+                              ? 'bg-amber-500 border-amber-500 text-white'
+                              : 'border-slate-200 dark:border-slate-700'
+                          }`}
+                        >
+                          <Flashlight className="w-4 h-4" />
+                          {torchOn ? 'Flash On' : 'Flash'}
+                        </button>
+                      </>
                     )}
                     <button
                       type="button"
@@ -859,219 +1059,507 @@ export const MobileCompanion: React.FC<MobileCompanionProps> = ({
               </div>
             </section>
 
-            {/* Incoming Reverse Laptop Screen Cast */}
-            {bridge.remoteStream && (
+            {/* Incoming Reverse Laptop Screen Cast (Interactive Bidirectional Control & Annotations) */}
+            {(bridge.remoteStream || bridge.remoteFallbackFrameUrl) ? (
               <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-black overflow-hidden">
-                <div className="px-4 py-2.5 border-b border-white/10 text-xs text-teal-400 flex items-center justify-between">
-                  <span>Live Laptop Screen Cast</span>
-                  <span className="text-[11px] text-slate-400">E2EE WebRTC</span>
-                </div>
-                <video
-                  ref={reverseVideoRef}
-                  autoPlay
-                  playsInline
-                  className="w-full max-h-64 object-contain bg-black"
-                />
-              </section>
-            )}
-
-            {/* Collapsible Companion Touchpad & Notes */}
-            {!(showCompanionSurface || bridge.privacyCurtain || activeApp !== 'home') ? (
-              <button
-                type="button"
-                onClick={() => setShowCompanionSurface(true)}
-                className="w-full min-h-[44px] px-4 py-2.5 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#12191C] text-xs font-medium text-slate-700 dark:text-slate-300 flex items-center justify-between"
-              >
-                <span>Open Shared Notes &amp; Touchpad</span>
-                <ChevronDown className="w-4 h-4 text-slate-400" />
-              </button>
-            ) : (
-              <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-950 text-white overflow-hidden relative">
-                <div className="px-4 py-2.5 border-b border-white/10 flex items-center justify-between text-xs">
-                  <span className="font-medium text-teal-400">Shared Notes &amp; Touchpad</span>
-                  <div className="flex items-center gap-3">
-                    {activeApp !== 'home' && (
+                <div className="px-3.5 py-2.5 border-b border-white/10 text-xs text-teal-400 flex items-center justify-between gap-2">
+                  <span className="truncate">Live Laptop Screen Cast</span>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setReverseDrawMode((v) => !v)}
+                      className={`px-2 py-1 rounded-lg text-[11px] font-medium inline-flex items-center gap-1 transition-colors ${
+                        reverseDrawMode
+                          ? 'bg-amber-500 text-slate-950'
+                          : 'bg-white/10 text-slate-300'
+                      }`}
+                      aria-label="Toggle Annotation Draw"
+                    >
+                      <PenTool className="w-3 h-3" />
+                      {reverseDrawMode ? 'Drawing' : 'Draw'}
+                    </button>
+                    {bridge.whiteboardStrokes.length > 0 && (
                       <button
                         type="button"
-                        onClick={() => navigateApp('home')}
-                        className="min-h-[32px] text-slate-300 hover:text-white flex items-center gap-1"
+                        onClick={() => void bridge.clearWhiteboard()}
+                        className="px-2 py-1 rounded-lg bg-white/10 text-slate-300 hover:text-rose-400 text-[11px] inline-flex items-center gap-1"
+                        aria-label="Clear Annotations"
                       >
-                        <ArrowLeft className="w-3.5 h-3.5" />
-                        Menu
+                        <Eraser className="w-3 h-3" />
                       </button>
                     )}
                     <button
                       type="button"
-                      onClick={() => setShowCompanionSurface(false)}
-                      className="text-slate-400 hover:text-white"
-                      aria-label="Hide Touchpad"
+                      onClick={() => {
+                        setReverseDrawMode(false);
+                        setPcControlActive((v) => !v);
+                      }}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-medium transition-colors ${
+                        pcControlActive && !reverseDrawMode
+                          ? 'bg-teal-600 text-white'
+                          : 'bg-white/10 text-slate-300'
+                      }`}
                     >
-                      <X className="w-4 h-4" />
+                      {pcControlActive && !reverseDrawMode ? 'Touch On' : 'View Only'}
                     </button>
                   </div>
                 </div>
-
-                <div ref={screenBoxRef} className="relative h-64 overflow-y-auto p-4">
-                {activeApp === 'home' && (
-                  <div className="grid grid-cols-2 gap-3 pt-1">
-                    {[
-                      { id: 'notes' as const, label: 'Shared Notes', icon: StickyNote, cls: 'bg-teal-500/20 text-teal-300' },
-                      { id: 'files' as const, label: 'Local Drop', icon: FolderOpen, cls: 'bg-sky-500/20 text-sky-300' },
-                      { id: 'messages' as const, label: 'Alerts', icon: MessageSquare, cls: 'bg-emerald-500/20 text-emerald-300' },
-                      { id: 'dialer' as const, label: 'Call Link', icon: Phone, cls: 'bg-slate-500/20 text-slate-200' },
-                    ].map((app) => {
-                      const Icon = app.icon;
-                      return (
-                        <button
-                          key={app.id}
-                          type="button"
-                          onClick={() => navigateApp(app.id)}
-                          className="min-h-[84px] flex flex-col items-center justify-center gap-2 p-3 rounded-2xl bg-white/[0.04] hover:bg-white/[0.1] border border-white/10"
-                        >
-                          <div className={`w-10 h-10 rounded-xl flex items-center justify-center ${app.cls}`}>
-                            <Icon className="w-5 h-5" />
-                          </div>
-                          <span className="text-xs">{app.label}</span>
-                        </button>
-                      );
-                    })}
+                <div
+                  className="relative bg-black cursor-crosshair select-none touch-none"
+                  onPointerDown={(e) => {
+                    if (!reverseDrawMode) return;
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    if (!rect.width || !rect.height) return;
+                    const x = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+                    const y = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
+                    setActiveReverseStroke({
+                      id: crypto.randomUUID(),
+                      color: '#14B8A6',
+                      points: [{ x, y }],
+                    });
+                  }}
+                  onPointerMove={(e) => {
+                    if (!reverseDrawMode || !activeReverseStroke) return;
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    if (!rect.width || !rect.height) return;
+                    const x = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+                    const y = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
+                    setActiveReverseStroke((prev) =>
+                      prev ? { ...prev, points: [...prev.points, { x, y }] } : null
+                    );
+                  }}
+                  onPointerUp={(e) => {
+                    if (reverseDrawMode) {
+                      if (activeReverseStroke && activeReverseStroke.points.length >= 2) {
+                        void bridge.sendWhiteboardStroke(activeReverseStroke);
+                      }
+                      setActiveReverseStroke(null);
+                      return;
+                    }
+                    if (!pcControlActive) return;
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    if (!rect.width || !rect.height) return;
+                    const x = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+                    const y = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
+                    void bridge.sendEvent({
+                      kind: 'desktop:input',
+                      action: 'click',
+                      x,
+                      y,
+                      button: 'left',
+                    });
+                  }}
+                >
+                  {bridge.remoteStream ? (
+                    <video
+                      ref={reverseVideoRef}
+                      autoPlay
+                      playsInline
+                      className="w-full max-h-64 object-contain bg-black pointer-events-none"
+                    />
+                  ) : bridge.remoteFallbackFrameUrl ? (
+                    <img
+                      src={bridge.remoteFallbackFrameUrl}
+                      alt="Encrypted Laptop Screen Relay"
+                      className="w-full max-h-64 object-contain bg-black pointer-events-none"
+                    />
+                  ) : null}
+                  {(bridge.whiteboardStrokes.length > 0 ||
+                    activeReverseStroke ||
+                    bridge.laserPoints.length > 0) && (
+                    <svg
+                      viewBox="0 0 100 100"
+                      preserveAspectRatio="none"
+                      className="absolute inset-0 w-full h-full pointer-events-none"
+                    >
+                      {[...bridge.whiteboardStrokes, ...(activeReverseStroke ? [activeReverseStroke] : [])].map(
+                        (s) => (
+                          <polyline
+                            key={s.id}
+                            fill="none"
+                            stroke={s.color}
+                            strokeWidth="1.4"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                            points={s.points.map((p) => `${p.x * 100},${p.y * 100}`).join(' ')}
+                          />
+                        )
+                      )}
+                      {bridge.laserPoints.length > 0 && (
+                        <>
+                          <polyline
+                            fill="none"
+                            stroke="#F59E0B"
+                            strokeWidth="1.2"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                            points={bridge.laserPoints
+                              .map((p) => `${p.x * 100},${p.y * 100}`)
+                              .join(' ')}
+                            opacity="0.9"
+                          />
+                          <circle
+                            cx={bridge.laserPoints[bridge.laserPoints.length - 1].x * 100}
+                            cy={bridge.laserPoints[bridge.laserPoints.length - 1].y * 100}
+                            r="2"
+                            fill="#FBBF24"
+                          />
+                        </>
+                      )}
+                    </svg>
+                  )}
+                </div>
+                {pcControlActive && (
+                  <div className="p-2.5 bg-slate-950 border-t border-white/10 space-y-2">
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        if (!pcTypeDraft) return;
+                        void bridge.sendEvent({ kind: 'desktop:input', action: 'text', text: pcTypeDraft });
+                        setPcTypeDraft('');
+                      }}
+                      className="flex items-center gap-1.5"
+                    >
+                      <input
+                        type="text"
+                        value={pcTypeDraft}
+                        onChange={(e) => setPcTypeDraft(e.target.value)}
+                        placeholder="Type onto laptop cursor..."
+                        className="flex-1 min-h-[38px] px-2.5 py-1.5 text-xs rounded-lg bg-slate-900 border border-slate-800 text-white placeholder:text-slate-500"
+                      />
+                      <button
+                        type="submit"
+                        className="min-h-[38px] px-3 py-1.5 rounded-lg bg-teal-600 text-white text-xs font-medium"
+                      >
+                        Type
+                      </button>
+                    </form>
+                    <div className="grid grid-cols-3 gap-1.5 text-[11px]">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void bridge.sendEvent({ kind: 'desktop:input', action: 'click', button: 'right', x: 0.5, y: 0.5 })
+                        }
+                        className="py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-slate-200"
+                      >
+                        Right Click
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void bridge.sendEvent({ kind: 'desktop:input', action: 'key', key: 'enter' })
+                        }
+                        className="py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-slate-200"
+                      >
+                        Enter
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void bridge.sendEvent({ kind: 'desktop:input', action: 'key', key: 'backspace' })
+                        }
+                        className="py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-slate-200"
+                      >
+                        Backspace
+                      </button>
+                    </div>
                   </div>
                 )}
-
-                {activeApp === 'notes' && (
-                  <textarea
-                    value={noteDraft}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      setNoteDraft(val);
-                      bridge.sendEvent({
-                        kind: 'screen:sync',
-                        activeApp: 'notes',
-                        noteDraft: val,
-                        locked: false,
-                        controlCenterOpen: false,
-                      });
-                    }}
-                    className="w-full h-full bg-transparent text-xs text-slate-100 leading-relaxed resize-none focus:outline-none"
-                    placeholder="Type here or directly from your laptop..."
-                  />
-                )}
-
-                {activeApp === 'files' && (
-                  <div className="space-y-2">
-                    {bridge.fileTransfers.length === 0 ? (
-                      <p className="text-xs text-slate-400 text-center py-10">
-                        Files dropped on your laptop appear here.
-                      </p>
-                    ) : (
-                      bridge.fileTransfers.slice(0, 6).map((f) => (
-                        <div key={f.transferId} className="p-2.5 rounded-xl bg-white/5 flex items-center justify-between gap-2">
-                          <span className="text-xs truncate">{f.name}</span>
-                          {f.blobUrl && (
-                            <a href={f.blobUrl} download={f.name} className="text-xs text-teal-400 shrink-0">
-                              Save
-                            </a>
-                          )}
-                        </div>
-                      ))
-                    )}
-                  </div>
-                )}
-
-                {activeApp === 'messages' && (
-                  <div className="space-y-2">
-                    {bridge.notifications.length === 0 ? (
-                      <p className="text-xs text-slate-400 text-center py-10">No alerts yet</p>
-                    ) : (
-                      bridge.notifications.slice(0, 5).map((n) => (
-                        <div key={n.id} className="p-2.5 rounded-xl bg-white/5 text-xs">
-                          <div className="text-slate-400 text-[10px]">
-                            {n.app} · {n.sender}
-                          </div>
-                          <div className="mt-0.5">{n.message}</div>
-                        </div>
-                      ))
-                    )}
-                  </div>
-                )}
-
-                {activeApp === 'dialer' && (
-                  <div className="text-center py-10">
-                    <Phone className="w-8 h-8 mx-auto text-teal-400 mb-2" />
-                    <p className="text-xs text-slate-300">
-                      {bridge.activeCall
-                        ? `${bridge.activeCall.callerName} (${bridge.activeCall.status})`
-                        : 'No active call'}
-                    </p>
-                  </div>
-                )}
-
-                {cursor.visible && (
-                  <div
-                    style={{ left: `${cursor.x * 100}%`, top: `${cursor.y * 100}%` }}
-                    className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 w-4 h-4 rounded-full bg-teal-400/80 ring-4 ring-teal-400/25 z-30 transition-transform duration-75"
-                  />
-                )}
-
-                {tapRipple && (
-                  <div
-                    style={{ left: `${tapRipple.x * 100}%`, top: `${tapRipple.y * 100}%` }}
-                    className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 w-9 h-9 rounded-full border-2 border-teal-400 animate-ping z-30"
-                  />
-                )}
-
-                {bridge.laserPoints.length > 0 && (
+              </section>
+            ) : (bridge.whiteboardStrokes.length > 0 || bridge.laserPoints.length > 0) ? (
+              <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#12191C] overflow-hidden">
+                <div className="px-4 py-2.5 border-b border-slate-200 dark:border-slate-800 text-xs flex items-center justify-between gap-2">
+                  <span className="font-semibold flex items-center gap-1.5">
+                    <PenTool className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />
+                    Shared Whiteboard &amp; Laser
+                  </span>
+                  {bridge.whiteboardStrokes.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => void bridge.clearWhiteboard()}
+                      className="text-[11px] text-rose-600 dark:text-rose-400 hover:underline font-medium"
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
+                <div className="relative h-44 bg-slate-950">
                   <svg
                     viewBox="0 0 100 100"
                     preserveAspectRatio="none"
-                    className="absolute inset-0 w-full h-full pointer-events-none z-30"
+                    className="w-full h-full pointer-events-none"
                   >
-                    {Array.from(
-                      bridge.laserPoints
-                        .reduce((map, pt) => {
-                          const arr = map.get(pt.strokeId) || [];
-                          arr.push(pt);
-                          map.set(pt.strokeId, arr);
-                          return map;
-                        }, new Map<string, LaserPoint[]>())
-                        .entries()
-                    ).map(([strokeId, pts]) => {
-                      const last = pts[pts.length - 1];
-                      return (
-                        <g key={strokeId}>
-                          {pts.length > 1 && (
-                            <polyline
-                              fill="none"
-                              stroke="#F59E0B"
-                              strokeWidth="1.4"
-                              strokeLinecap="round"
-                              points={pts.map((p) => `${p.x * 100},${p.y * 100}`).join(' ')}
-                            />
-                          )}
-                          {last && <circle cx={last.x * 100} cy={last.y * 100} r="2" fill="#FBBF24" />}
-                        </g>
-                      );
-                    })}
+                    {bridge.whiteboardStrokes.map((s) => (
+                      <polyline
+                        key={s.id}
+                        fill="none"
+                        stroke={s.color}
+                        strokeWidth="1.4"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        points={s.points.map((p) => `${p.x * 100},${p.y * 100}`).join(' ')}
+                      />
+                    ))}
+                    {bridge.laserPoints.length > 0 && (
+                      <>
+                        <polyline
+                          fill="none"
+                          stroke="#F59E0B"
+                          strokeWidth="1.2"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          points={bridge.laserPoints
+                            .map((p) => `${p.x * 100},${p.y * 100}`)
+                            .join(' ')}
+                          opacity="0.9"
+                        />
+                        <circle
+                          cx={bridge.laserPoints[bridge.laserPoints.length - 1].x * 100}
+                          cy={bridge.laserPoints[bridge.laserPoints.length - 1].y * 100}
+                          r="2"
+                          fill="#FBBF24"
+                        />
+                      </>
+                    )}
                   </svg>
-                )}
-              </div>
-
-              {bridge.privacyCurtain && (
-                <div className="absolute inset-0 bg-black flex flex-col items-center justify-center p-6 text-center z-40 space-y-3">
-                  <EyeOff className="w-7 h-7 text-teal-400" />
-                  <div className="text-xs font-medium text-white">Privacy Curtain Active</div>
-                  <p className="text-[11px] text-slate-400 max-w-xs">
-                    Screen is dimmed on this device while controlled from your laptop.
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() => bridge.togglePrivacyCurtain(false)}
-                    className="min-h-[44px] px-4 py-2 rounded-xl border border-slate-700 text-xs text-slate-200 hover:border-teal-500"
-                  >
-                    Show Screen
-                  </button>
                 </div>
-              )}
+              </section>
+            ) : null}
+
+            {/* Direct Device Communication & Laptop Control Hub */}
+            {bridge.stage === 'connected' && (
+              <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#12191C] p-4 space-y-4">
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <span className="font-semibold flex items-center gap-1.5 text-slate-900 dark:text-white">
+                    <Send className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />
+                    Direct Laptop Hub &amp; Remote
+                  </span>
+                  <span className="text-[11px] text-teal-600 dark:text-teal-400 font-medium">
+                    Encrypted live link
+                  </span>
+                </div>
+
+                {/* Live Quick Chat between Phone & Laptop */}
+                <div className="space-y-2">
+                  {bridge.chatMessages.length > 0 && (
+                    <div className="max-h-28 overflow-y-auto space-y-1.5 p-2.5 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800">
+                      {bridge.chatMessages.slice(-4).map((msg) => (
+                        <div
+                          key={msg.id}
+                          className={`text-xs flex ${
+                            msg.senderRole === 'mobile' ? 'justify-end' : 'justify-start'
+                          }`}
+                        >
+                          <span
+                            className={`px-2.5 py-1 rounded-lg max-w-[85%] break-words ${
+                              msg.senderRole === 'mobile'
+                                ? 'bg-teal-600 text-white'
+                                : 'bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100'
+                            }`}
+                          >
+                            {msg.text}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      const txt = chatInput.trim();
+                      if (!txt) return;
+                      bridge.sendChatMessage(txt);
+                      setChatInput('');
+                    }}
+                    className="flex items-center gap-2"
+                  >
+                    <input
+                      type="text"
+                      value={chatInput}
+                      onChange={(e) => setChatInput(e.target.value)}
+                      placeholder="Message laptop directly..."
+                      className="flex-1 min-h-[40px] px-3 text-xs rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 focus:outline-none focus:border-teal-500"
+                    />
+                    <button
+                      type="submit"
+                      className="min-h-[40px] px-3.5 rounded-xl bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold flex items-center gap-1.5"
+                    >
+                      <Send className="w-3.5 h-3.5" />
+                      Send
+                    </button>
+                  </form>
+
+                  <div className="flex flex-wrap gap-1.5">
+                    {['Ready!', 'Check your screen', 'One sec', 'Done!'].map((preset) => (
+                      <button
+                        key={preset}
+                        type="button"
+                        onClick={() => bridge.sendChatMessage(preset)}
+                        className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 hover:border-teal-500 text-[11px] font-medium text-slate-700 dark:text-slate-300"
+                      >
+                        {preset}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Open URL / Link on Laptop */}
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    if (!urlDraft.trim()) return;
+                    const ok = await bridge.sendOpenUrl(urlDraft.trim());
+                    if (ok) setUrlDraft('');
+                  }}
+                  className="flex items-center gap-2 pt-2 border-t border-slate-100 dark:border-slate-800"
+                >
+                  <input
+                    type="text"
+                    value={urlDraft}
+                    onChange={(e) => setUrlDraft(e.target.value)}
+                    placeholder="Open link on laptop (https://...)"
+                    className="flex-1 min-h-[38px] px-3 text-xs rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 focus:outline-none focus:border-teal-500"
+                  />
+                  <button
+                    type="submit"
+                    className="min-h-[38px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 hover:border-teal-500 text-xs font-medium flex items-center gap-1"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />
+                    Open
+                  </button>
+                </form>
+
+                {/* Instant Keyboard Actions for Laptop Screen */}
+                <div className="space-y-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+                  <div className="grid grid-cols-4 gap-1.5 text-[11px] font-medium">
+                    {(
+                      [
+                        { key: 'enter', label: 'Enter' },
+                        { key: 'space', label: 'Space' },
+                        { key: 'escape', label: 'Esc' },
+                        { key: 'tab', label: 'Tab' },
+                      ] as const
+                    ).map((btn) => (
+                      <button
+                        key={btn.key}
+                        type="button"
+                        onClick={() =>
+                          void bridge.sendEvent(
+                            { kind: 'desktop:input', action: 'key', key: btn.key },
+                            { queueIfOffline: false }
+                          )
+                        }
+                        className="min-h-[38px] rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 hover:border-teal-500"
+                      >
+                        {btn.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-1.5 text-xs">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void bridge.sendEvent({ kind: 'desktop:input', action: 'key', key: 'arrow_left' })
+                      }
+                      className="min-h-[40px] rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex items-center justify-center gap-1"
+                    >
+                      <ChevronLeft className="w-3.5 h-3.5" />
+                      Prev Slide
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void bridge.sendEvent({ kind: 'desktop:input', action: 'key', key: 'media_play_pause' })
+                      }
+                      className="min-h-[40px] rounded-xl bg-teal-600 text-white flex items-center justify-center gap-1 font-medium"
+                    >
+                      <Play className="w-3.5 h-3.5" />
+                      Play/Pause
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void bridge.sendEvent({ kind: 'desktop:input', action: 'key', key: 'arrow_right' })
+                      }
+                      className="min-h-[40px] rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex items-center justify-center gap-1"
+                    >
+                      Next Slide
+                      <ChevronRight className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void bridge.sendEvent({ kind: 'desktop:input', action: 'key', key: 'media_prev' })
+                      }
+                      className="min-h-[38px] rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex items-center justify-center gap-1"
+                    >
+                      <SkipBack className="w-3.5 h-3.5" />
+                      Prev
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void bridge.sendEvent({ kind: 'desktop:input', action: 'key', key: 'vol_mute' })
+                      }
+                      className="min-h-[38px] rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex items-center justify-center gap-1"
+                    >
+                      <VolumeX className="w-3.5 h-3.5" />
+                      Mute
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void bridge.sendEvent({ kind: 'desktop:input', action: 'key', key: 'media_next' })
+                      }
+                      className="min-h-[38px] rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex items-center justify-center gap-1"
+                    >
+                      Next
+                      <SkipForward className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2 text-xs">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void bridge.sendEvent({ kind: 'desktop:input', action: 'key', key: 'vol_down' })
+                      }
+                      className="min-h-[38px] rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex items-center justify-center gap-1.5"
+                    >
+                      <Volume1 className="w-3.5 h-3.5" />
+                      Volume -
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void bridge.sendEvent({ kind: 'desktop:input', action: 'key', key: 'vol_up' })
+                      }
+                      className="min-h-[38px] rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex items-center justify-center gap-1.5"
+                    >
+                      <Volume2 className="w-3.5 h-3.5" />
+                      Volume +
+                    </button>
+                  </div>
+                </div>
+              </section>
+            )}
+
+            {bridge.privacyCurtain && (
+              <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-black text-white p-6 text-center space-y-3">
+                <EyeOff className="w-7 h-7 text-teal-400 mx-auto" />
+                <div className="text-xs font-medium text-white">Privacy Curtain Active</div>
+                <p className="text-[11px] text-slate-400 max-w-xs mx-auto">
+                  Screen is dimmed on this device while controlled from your laptop.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => bridge.togglePrivacyCurtain(false)}
+                  className="min-h-[44px] px-4 py-2 rounded-xl border border-slate-700 text-xs text-slate-200 hover:border-teal-500"
+                >
+                  Show Screen
+                </button>
               </section>
             )}
           </div>
@@ -1187,19 +1675,29 @@ export const MobileCompanion: React.FC<MobileCompanionProps> = ({
               )}
             </section>
 
-            {/* Clipboard Sync */}
+            {/* Clipboard Sync, Image Clipboard, URL Handoff & Ring Laptop */}
             <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#12191C] p-4 space-y-3">
               <div className="flex items-center justify-between gap-2">
-                <h2 className="text-sm font-semibold">Remote Clipboard</h2>
-                {bridge.clipboardHistory.length > 0 && (
+                <h2 className="text-sm font-semibold">Clipboard &amp; Quick Handoff</h2>
+                <div className="flex items-center gap-2">
                   <button
                     type="button"
-                    onClick={() => void bridge.clearClipboardHistory()}
-                    className="text-xs text-slate-500 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 whitespace-nowrap"
+                    onClick={() => void bridge.sendDeviceRing(true)}
+                    className="text-xs font-medium text-teal-600 dark:text-teal-400 hover:underline flex items-center gap-1"
                   >
-                    Clear All
+                    <Volume2 className="w-3.5 h-3.5" />
+                    Ring Laptop
                   </button>
-                )}
+                  {bridge.clipboardHistory.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => void bridge.clearClipboardHistory()}
+                      className="text-xs text-slate-500 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 whitespace-nowrap"
+                    >
+                      Clear All
+                    </button>
+                  )}
+                </div>
               </div>
               <form
                 onSubmit={(e) => {
@@ -1218,6 +1716,37 @@ export const MobileCompanion: React.FC<MobileCompanionProps> = ({
                   className="flex-1 min-h-[44px] px-3 py-2 text-xs rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
                 />
                 <button
+                  type="button"
+                  onClick={() => clipImgInputRef.current?.click()}
+                  className="min-h-[44px] px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-medium flex items-center justify-center"
+                  aria-label="Send Image to Clipboard"
+                >
+                  <ImageIcon className="w-4 h-4 text-teal-600 dark:text-teal-400" />
+                </button>
+                <input
+                  ref={clipImgInputRef}
+                  type="file"
+                  accept="image/*"
+                  className="hidden"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    if (file) {
+                      const reader = new FileReader();
+                      reader.onload = () => {
+                        if (typeof reader.result === 'string') {
+                          void bridge.sendClipboardImage(
+                            reader.result,
+                            file.type || 'image/jpeg',
+                            file.name
+                          );
+                        }
+                      };
+                      reader.readAsDataURL(file);
+                    }
+                    e.target.value = '';
+                  }}
+                />
+                <button
                   type="submit"
                   className="min-h-[44px] px-4 py-2 rounded-xl bg-teal-600 hover:bg-teal-500 text-white text-xs font-medium flex items-center gap-1.5 whitespace-nowrap"
                 >
@@ -1226,37 +1755,71 @@ export const MobileCompanion: React.FC<MobileCompanionProps> = ({
                 </button>
               </form>
 
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  if (!urlDraft.trim()) return;
+                  const ok = await bridge.sendOpenUrl(urlDraft.trim());
+                  if (ok) setUrlDraft('');
+                }}
+                className="flex items-center gap-2"
+              >
+                <input
+                  type="text"
+                  value={urlDraft}
+                  onChange={(e) => setUrlDraft(e.target.value)}
+                  placeholder="Open URL on laptop (https://...)"
+                  className="flex-1 min-h-[40px] px-3 py-1.5 text-xs rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
+                />
+                <button
+                  type="submit"
+                  className="min-h-[40px] px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 hover:border-teal-500 text-xs font-medium flex items-center gap-1 whitespace-nowrap"
+                >
+                  <ExternalLink className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />
+                  Open
+                </button>
+              </form>
+
               {bridge.clipboardHistory.slice(0, 5).map((item) => (
                 <div
                   key={item.id}
-                  className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2"
+                  className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-1.5"
                 >
-                  <span className="text-xs font-mono truncate flex-1">{item.text}</span>
-                  <div className="flex items-center gap-1 shrink-0">
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        await navigator.clipboard.writeText(item.text).catch(() => {});
-                        setCopiedClipId(item.id);
-                        setTimeout(() => setCopiedClipId(null), 1500);
-                      }}
-                      className="min-w-[36px] min-h-[36px] flex items-center justify-center text-teal-600 dark:text-teal-400"
-                      aria-label="Copy Clipboard Item"
-                    >
-                      {copiedClipId === item.id ? (
-                        <Check className="w-4 h-4" />
-                      ) : (
-                        <Copy className="w-4 h-4" />
-                      )}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void bridge.deleteClipboardItem(item.id)}
-                      className="min-w-[36px] min-h-[36px] flex items-center justify-center text-slate-400 hover:text-rose-500"
-                      aria-label="Delete Clipboard Item"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
+                  {item.imageDataUrl && (
+                    <img
+                      src={item.imageDataUrl}
+                      alt={item.text}
+                      className="max-h-36 w-auto rounded-lg object-contain bg-black mx-auto"
+                    />
+                  )}
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-mono truncate flex-1">{item.text}</span>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await navigator.clipboard.writeText(item.text).catch(() => {});
+                          setCopiedClipId(item.id);
+                          setTimeout(() => setCopiedClipId(null), 1500);
+                        }}
+                        className="min-w-[36px] min-h-[36px] flex items-center justify-center text-teal-600 dark:text-teal-400"
+                        aria-label="Copy Clipboard Item"
+                      >
+                        {copiedClipId === item.id ? (
+                          <Check className="w-4 h-4" />
+                        ) : (
+                          <Copy className="w-4 h-4" />
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void bridge.deleteClipboardItem(item.id)}
+                        className="min-w-[36px] min-h-[36px] flex items-center justify-center text-slate-400 hover:text-rose-500"
+                        aria-label="Delete Clipboard Item"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
                   </div>
                 </div>
               ))}
@@ -1340,12 +1903,15 @@ export const MobileCompanion: React.FC<MobileCompanionProps> = ({
               ) : null}
             </section>
 
-            {/* Call Link & Test Triggers */}
-            <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#12191C] p-4 space-y-3">
-              {bridge.activeCall ? (
+            {/* Real Call Link (only active during a live call) */}
+            {bridge.activeCall && (
+              <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#12191C] p-4 space-y-3">
                 <div className="flex items-center justify-between gap-3">
                   <div>
-                    <div className="text-xs font-semibold">{bridge.activeCall.callerName}</div>
+                    <div className="text-xs font-semibold flex items-center gap-1.5">
+                      <PhoneIncoming className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />
+                      {bridge.activeCall.callerName}
+                    </div>
                     <div className="text-[11px] text-slate-500">
                       {bridge.activeCall.status} · {bridge.activeCall.callerNumber}
                     </div>
@@ -1359,44 +1925,8 @@ export const MobileCompanion: React.FC<MobileCompanionProps> = ({
                     End Call
                   </button>
                 </div>
-              ) : (
-                <div className="grid grid-cols-2 gap-2.5">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      bridge.pushNotification({
-                        app: 'Messages',
-                        sender: 'Alex Chen',
-                        message: 'Ready when you are for the sync!',
-                        canReply: true,
-                      })
-                    }
-                    className="min-h-[44px] px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-medium hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
-                  >
-                    Test Alert
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      bridge.triggerCallState({
-                        callId: crypto.randomUUID(),
-                        status: 'ringing',
-                        callerName: 'Maya Patel',
-                        callerNumber: '+1 (415) 555-0194',
-                        direction: 'incoming',
-                        muted: false,
-                        speakerOn: true,
-                        audioRoutedToLaptop: true,
-                      })
-                    }
-                    className="min-h-[44px] px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-medium flex items-center justify-center gap-1.5 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
-                  >
-                    <PhoneIncoming className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />
-                    Ring Laptop
-                  </button>
-                </div>
-              )}
-            </section>
+              </section>
+            )}
 
             {/* Direct Encrypted Chat */}
             <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#12191C] p-4 space-y-2.5">
@@ -1460,17 +1990,26 @@ export const MobileCompanion: React.FC<MobileCompanionProps> = ({
             </section>
           </div>
         )}
+        {activeTab === 'games' && (
+          <MobileGamepad
+            isConnected={bridge.stage === 'connected'}
+            remoteGameState={bridge.remoteGameState}
+            onSelectGame={bridge.sendGameSelect}
+            onSendInput={bridge.sendGameInput}
+          />
+        )}
       </main>
 
-      {/* Bottom 4-Tab Thumb Navigation (56px height, <15% viewport cap) */}
+      {/* Bottom 5-Tab Thumb Navigation (56px height, <15% viewport cap) */}
       <nav
         aria-label="Mobile Companion Navigation"
-        className="fixed bottom-0 inset-x-0 z-40 h-14 bg-white dark:bg-[#12191C] border-t border-slate-200 dark:border-slate-800 grid grid-cols-4"
+        className="fixed bottom-0 inset-x-0 z-40 h-14 bg-white dark:bg-[#12191C] border-t border-slate-200 dark:border-slate-800 grid grid-cols-5"
       >
         {(
           [
             { id: 'connect', label: 'Connect', icon: Smartphone },
             { id: 'mirror', label: 'Mirror', icon: MonitorSmartphone },
+            { id: 'games', label: 'Games', icon: Gamepad2 },
             { id: 'files', label: 'Files', icon: FolderOpen },
             { id: 'alerts', label: 'Alerts', icon: Bell, badge: unreadAlertsCount },
           ] as const
@@ -1506,7 +2045,9 @@ export const MobileCompanion: React.FC<MobileCompanionProps> = ({
         onClose={() => setInstallModalOpen(false)}
         downloadUrl={
           downloadAppUrl ||
-          (typeof window !== 'undefined' ? `${window.location.origin}/?install=1` : '/?install=1')
+          (typeof window !== 'undefined'
+            ? `${window.location.origin}/?autoinstall=1`
+            : '/?autoinstall=1')
         }
         os={pwa.os}
         isInstallable={pwa.isInstallable}
@@ -1523,6 +2064,58 @@ export const MobileCompanion: React.FC<MobileCompanionProps> = ({
         onConfirm={() => {
           setScamWarningOpen(false);
           void startConfirmedScreenShare();
+        }}
+      />
+
+      <QrScannerModal
+        open={qrScannerOpen}
+        title="Scan Laptop QR Code"
+        subtitle="Point your phone camera at the QR code on your laptop screen to connect and share."
+        preferredFacing="environment"
+        onClose={() => setQrScannerOpen(false)}
+        onScan={(payload) => {
+          setQrScannerOpen(false);
+          const trimmed = payload.trim();
+          let nextCode = '';
+          let nextToken = '';
+          let wantsShare = true;
+          try {
+            const url = new URL(trimmed);
+            const rawHash = url.hash ? url.hash.replace(/^#/, '') : '';
+            const hashParams = new URLSearchParams(rawHash.startsWith('/') ? rawHash.slice(1) : rawHash);
+            nextCode = (hashParams.get('code') || url.searchParams.get('code') || '')
+              .trim()
+              .toUpperCase();
+            nextToken = (hashParams.get('token') || url.searchParams.get('token') || '').trim();
+            const rawAutoShare = hashParams.get('autoshare') ?? url.searchParams.get('autoshare');
+            if (rawAutoShare !== null) {
+              wantsShare = rawAutoShare === '1';
+            }
+          } catch {
+            if (/^[A-Z0-9-]{4,16}$/i.test(trimmed)) {
+              nextCode = trimmed.toUpperCase();
+            }
+          }
+          if (!nextCode) return;
+          pendingAutoShareRef.current = wantsShare;
+          setRoomInput(nextCode);
+          if (nextToken) {
+            setSessionToken(nextToken);
+            setPasskeyInput(nextToken);
+          }
+          if (nextCode !== roomCode) {
+            setRoomCode(nextCode);
+          } else if (bridge.stage === 'disconnected') {
+            bridge.reconnect();
+          } else if (bridge.stage === 'connected' && wantsShare) {
+            pendingAutoShareRef.current = false;
+            setActiveTab('mirror');
+            setMirrorRequestNotice('screen');
+            setScamWarningOpen(true);
+          }
+          if (wantsShare) {
+            setActiveTab('mirror');
+          }
         }}
       />
     </div>

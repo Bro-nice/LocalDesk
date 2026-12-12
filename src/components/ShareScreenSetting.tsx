@@ -82,7 +82,7 @@ export const ShareScreenSetting: React.FC<ShareScreenSettingProps> = ({
             }
             void onToggleShare(!isSharingActive);
           }}
-          className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full transition-colors focus:outline-none ${
+          className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500 focus-visible:ring-offset-2 ${
             isSharingActive
               ? 'bg-teal-600'
               : permState === 'denied'

@@ -19,6 +19,8 @@ export interface EncryptedEnvelope {
   iv: string;
   ciphertext: string;
   sentAt: number;
+  seq?: number;
+  aad?: string;
 }
 
 export type BridgeEvent =
@@ -168,6 +170,11 @@ export type BridgeEvent =
       enabled: boolean;
     }
   | {
+      kind: 'privacy:purge_ack';
+      targetType: 'file' | 'clipboard' | 'notification' | 'all';
+      targetId?: string;
+    }
+  | {
       kind: 'chat:message';
       id: string;
       senderName: string;
@@ -208,10 +215,159 @@ export type BridgeEvent =
       connectAddress: string;
     }
   | {
+      kind: 'adb:auto_mirror';
+    }
+  | {
       kind: 'adb:remote_status';
       ok: boolean;
       message: string;
+    }
+  | {
+      kind: 'bluetooth:mirror_request';
+      deviceName?: string;
+    }
+  | {
+      kind: 'bluetooth:status';
+      connected: boolean;
+      deviceName?: string;
+    }
+  | {
+      kind: 'clipboard:image';
+      id: string;
+      imageDataUrl: string;
+      mimeType: string;
+      caption?: string;
+      sourceDevice: string;
+      timestamp: number;
+    }
+  | {
+      kind: 'desktop:input';
+      action: 'move' | 'click' | 'scroll' | 'key' | 'text' | 'delta_move';
+      x?: number;
+      y?: number;
+      dx?: number;
+      dy?: number;
+      button?: 'left' | 'right';
+      deltaY?: number;
+      key?:
+        | 'enter'
+        | 'backspace'
+        | 'escape'
+        | 'tab'
+        | 'space'
+        | 'arrow_left'
+        | 'arrow_right'
+        | 'arrow_up'
+        | 'arrow_down'
+        | 'media_play_pause'
+        | 'media_next'
+        | 'media_prev'
+        | 'vol_up'
+        | 'vol_down'
+        | 'vol_mute';
+      text?: string;
+    }
+  | {
+      kind: 'smartview:connect_request';
+      deviceName?: string;
+      mode?: 'receiver' | 'mirror';
+    }
+  | {
+      kind: 'smartview:status';
+      ready: boolean;
+      platform: string;
+      receiverName?: string;
+    }
+  | {
+      kind: 'whiteboard:stroke';
+      stroke: WhiteboardStroke;
+    }
+  | {
+      kind: 'whiteboard:clear';
+    }
+  | {
+      kind: 'device:ring';
+      active: boolean;
+      sourceDevice: string;
+    }
+  | {
+      kind: 'device:open_url';
+      url: string;
+      sourceDevice: string;
+    }
+  | {
+      kind: 'stream:frame';
+      dataBase64: string;
+      width: number;
+      height: number;
+    }
+  | {
+      kind: 'game:select';
+      gameId: ArcadeGameId;
+    }
+  | {
+      kind: 'game:input';
+      gameId: ArcadeGameId;
+      action: ArcadeInputAction;
+      value?: number; // normalized 0..1 for touch paddle slider
+      seq: number;
+    }
+  | {
+      kind: 'game:state';
+      state: ArcadeStateSnapshot;
     };
+
+export type ArcadeGameId =
+  | 'snake'
+  | 'pong'
+  | 'breakout'
+  | 'tetris'
+  | 'flappy'
+  | 'shooter'
+  | 'slide2048'
+  | 'memory';
+export type ArcadePlayStatus = 'title' | 'playing' | 'paused' | 'gameover';
+export type ArcadeInputAction =
+  | 'up'
+  | 'down'
+  | 'left'
+  | 'right'
+  | 'rotate'
+  | 'drop'
+  | 'action'
+  | 'pause'
+  | 'start'
+  | 'restart'
+  | 'axis';
+
+export interface ArcadeGameInput {
+  gameId: ArcadeGameId;
+  action: ArcadeInputAction;
+  value?: number;
+  seq: number;
+}
+
+export interface ArcadeStateSnapshot {
+  gameId: ArcadeGameId;
+  status: ArcadePlayStatus;
+  score: number;
+  highScore: number;
+  level: number;
+  lives?: number;
+  opponentScore?: number;
+  updatedAt: number;
+}
+
+export interface WhiteboardPoint {
+  x: number;
+  y: number;
+}
+
+export interface WhiteboardStroke {
+  id: string;
+  color: string;
+  points: WhiteboardPoint[];
+}
 
 export interface ConnectionNotice {
   id: string;
@@ -272,6 +428,8 @@ export interface AdbFileEntry {
 export interface ClipboardItem {
   id: string;
   text: string;
+  imageDataUrl?: string;
+  mimeType?: string;
   sourceDevice: string;
   direction: 'inbound' | 'outbound';
   timestamp: number;

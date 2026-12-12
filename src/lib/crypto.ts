@@ -32,7 +32,7 @@ export async function generateSessionKeyPair(): Promise<{
       namedCurve: 'P-256',
     },
     true,
-    ['deriveKey']
+    ['deriveBits']
   );
 
   const publicKeyJwk = await crypto.subtle.exportKey('jwk', keyPair.publicKey);
@@ -43,9 +43,23 @@ export async function generateSessionKeyPair(): Promise<{
   };
 }
 
+export async function computeRoomAuthProof(
+  roomCode: string,
+  sessionToken: string
+): Promise<string> {
+  const normalizedCode = roomCode.trim().toUpperCase();
+  const normalizedToken = sessionToken.trim();
+  const secretMaterial = normalizedToken || normalizedCode;
+  const raw = new TextEncoder().encode(`room-auth:v1:${normalizedCode}:${secretMaterial}`);
+  return sha256Hex(raw.buffer);
+}
+
 export async function deriveSharedAesKey(
   localPrivateKey: CryptoKey,
-  remotePublicKeyJwk: JsonWebKey
+  remotePublicKeyJwk: JsonWebKey,
+  roomCode = '',
+  peerAId = '',
+  peerBId = ''
 ): Promise<CryptoKey> {
   const remotePublicKey = await crypto.subtle.importKey(
     'jwk',
@@ -58,12 +72,32 @@ export async function deriveSharedAesKey(
     []
   );
 
-  return crypto.subtle.deriveKey(
+  const sharedBits = await crypto.subtle.deriveBits(
     {
       name: 'ECDH',
       public: remotePublicKey,
     },
     localPrivateKey,
+    256
+  );
+
+  const hkdfKey = await crypto.subtle.importKey('raw', sharedBits, 'HKDF', false, ['deriveKey']);
+  const normalizedRoom = roomCode.trim().toUpperCase();
+  const saltInput = new TextEncoder().encode(`localdesk-hkdf-salt:${normalizedRoom}`);
+  const saltDigest = await crypto.subtle.digest('SHA-256', saltInput);
+  const sortedPeers = [peerAId.trim(), peerBId.trim()].sort().join('|');
+  const infoBytes = new TextEncoder().encode(
+    `localdesk-e2ee-v2|${normalizedRoom}|${sortedPeers}`
+  );
+
+  return crypto.subtle.deriveKey(
+    {
+      name: 'HKDF',
+      hash: 'SHA-256',
+      salt: saltDigest,
+      info: infoBytes,
+    },
+    hkdfKey,
     {
       name: 'AES-GCM',
       length: 256,
@@ -96,37 +130,60 @@ export async function computeSessionFingerprint(
 
 export async function encryptJsonPayload(
   aesKey: CryptoKey,
-  payload: unknown
+  payload: unknown,
+  context: { roomCode?: string; seq?: number } = {}
 ): Promise<EncryptedEnvelope> {
+  const id = crypto.randomUUID();
+  const sentAt = Date.now();
+  const seq = typeof context.seq === 'number' ? context.seq : 0;
+  const roomTag = (context.roomCode || '').trim().toUpperCase();
+  const aad = `json|${roomTag}|${id}|${sentAt}|${seq}`;
+  const aadBytes = new TextEncoder().encode(aad);
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const encoded = new TextEncoder().encode(JSON.stringify(payload));
   const ciphertextBuf = await crypto.subtle.encrypt(
     {
       name: 'AES-GCM',
       iv,
+      additionalData: aadBytes as BufferSource,
     },
     aesKey,
     encoded
   );
 
   return {
-    id: crypto.randomUUID(),
+    id,
     iv: arrayBufferToBase64(iv),
     ciphertext: arrayBufferToBase64(ciphertextBuf),
-    sentAt: Date.now(),
+    sentAt,
+    seq,
+    aad,
   };
 }
 
 export async function decryptJsonPayload<T>(
   aesKey: CryptoKey,
-  envelope: EncryptedEnvelope
+  envelope: EncryptedEnvelope,
+  expectedRoomCode = ''
 ): Promise<T> {
+  if (!envelope?.iv || !envelope?.ciphertext || !envelope?.aad) {
+    throw new Error('Missing encrypted envelope integrity metadata');
+  }
+  const normalizedRoom = expectedRoomCode.trim().toUpperCase();
+  if (normalizedRoom) {
+    const expectedPrefix = `json|${normalizedRoom}|${envelope.id}|${envelope.sentAt}|`;
+    if (!envelope.aad.startsWith(expectedPrefix)) {
+      throw new Error('Envelope AAD context mismatch');
+    }
+  }
   const iv = base64ToUint8Array(envelope.iv);
   const ciphertext = base64ToUint8Array(envelope.ciphertext);
+  const aadBytes = new TextEncoder().encode(envelope.aad);
   const plaintextBuf = await crypto.subtle.decrypt(
     {
       name: 'AES-GCM',
       iv: iv as BufferSource,
+      additionalData: aadBytes as BufferSource,
     },
     aesKey,
     ciphertext as BufferSource
@@ -151,7 +208,11 @@ export async function encryptBinaryFileFrame(
   const headerBytes = new TextEncoder().encode(JSON.stringify({ transferId, index }));
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const cipherBuf = await crypto.subtle.encrypt(
-    { name: 'AES-GCM', iv },
+    {
+      name: 'AES-GCM',
+      iv,
+      additionalData: headerBytes as BufferSource,
+    },
     aesKey,
     chunk as BufferSource
   );
@@ -170,16 +231,27 @@ export async function decryptBinaryFileFrame(
   aesKey: CryptoKey,
   frameBuffer: ArrayBuffer
 ): Promise<{ transferId: string; index: number; chunk: Uint8Array }> {
+  if (frameBuffer.byteLength < 20) {
+    throw new Error('Truncated binary frame');
+  }
   const bytes = new Uint8Array(frameBuffer);
   const view = new DataView(frameBuffer);
   const headerLen = view.getUint32(0, false);
-  const headerJson = new TextDecoder().decode(bytes.subarray(4, 4 + headerLen));
+  if (headerLen === 0 || headerLen > 2048 || 4 + headerLen + 12 >= bytes.length) {
+    throw new Error('Malformed binary frame header');
+  }
+  const headerBytes = bytes.subarray(4, 4 + headerLen);
+  const headerJson = new TextDecoder().decode(headerBytes);
   const { transferId, index } = JSON.parse(headerJson) as { transferId: string; index: number };
   const ivStart = 4 + headerLen;
   const iv = bytes.subarray(ivStart, ivStart + 12);
   const cipher = bytes.subarray(ivStart + 12);
   const plainBuf = await crypto.subtle.decrypt(
-    { name: 'AES-GCM', iv: iv as BufferSource },
+    {
+      name: 'AES-GCM',
+      iv: iv as BufferSource,
+      additionalData: headerBytes as BufferSource,
+    },
     aesKey,
     cipher as BufferSource
   );

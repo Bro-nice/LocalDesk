@@ -80,3 +80,23 @@ export function playSubtleChime(kind: 'connect' | 'transfer' | 'ring') {
     playNote(554.37, 0.2, 0.24, 0.04);
   }
 }
+
+export function playFindDeviceRing() {
+  const ctx = getAudioContext();
+  if (!ctx) return;
+  const now = ctx.currentTime;
+  const notes = [880, 1174.66, 880, 1318.51];
+  notes.forEach((freq, i) => {
+    const start = now + i * 0.16;
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.14, start);
+    gain.gain.exponentialRampToValueAtTime(0.001, start + 0.14);
+    gain.connect(ctx.destination);
+    const osc = ctx.createOscillator();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(freq, start);
+    osc.connect(gain);
+    osc.start(start);
+    osc.stop(start + 0.14);
+  });
+}

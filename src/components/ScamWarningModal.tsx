@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import { ShieldAlert, ShieldCheck, X } from 'lucide-react';
 
 interface ScamWarningModalProps {
@@ -16,6 +16,15 @@ export const ScamWarningModal: React.FC<ScamWarningModalProps> = ({
   onCancel,
   onConfirm,
 }) => {
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onCancel();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, onCancel]);
+
   if (!open) return null;
 
   return (
@@ -23,6 +32,9 @@ export const ScamWarningModal: React.FC<ScamWarningModalProps> = ({
       role="alertdialog"
       aria-modal="true"
       aria-label="Screen Share Scam Protection Warning"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onCancel();
+      }}
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
     >
       <div className="w-full max-w-md rounded-2xl border border-amber-500/40 bg-white dark:bg-[#12191C] text-slate-900 dark:text-slate-100 p-6 space-y-4 shadow-xl">

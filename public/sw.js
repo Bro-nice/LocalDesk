@@ -1,7 +1,8 @@
-const CACHE_NAME = 'airdesk-offline-v2';
+const CACHE_NAME = 'localdesk-offline-v5';
 const APP_SHELL_URLS = [
   '/',
   '/index.html',
+  '/localdesk.html',
   '/manifest.json',
   '/icon.svg',
   '/pwa-192x192.png',
@@ -53,7 +54,12 @@ self.addEventListener('fetch', (event) => {
           }
           return res;
         })
-        .catch(() => caches.match('/') || caches.match('/index.html'))
+        .catch(() =>
+          caches
+            .match(req)
+            .then((r) => r || caches.match('/'))
+            .then((r) => r || caches.match('/index.html'))
+        )
     );
     return;
   }

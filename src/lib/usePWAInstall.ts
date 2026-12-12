@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { detectClientOs, DeviceOsKind } from './deviceSettings';
 
 interface BeforeInstallPromptEvent extends Event {
@@ -29,6 +29,7 @@ export function usePWAInstall() {
   const [isInstalled, setIsInstalled] = useState(false);
   const [installing, setInstalling] = useState(false);
   const [os] = useState<DeviceOsKind>(() => detectClientOs());
+  const autoInstallTriggeredRef = useRef(false);
 
   useEffect(() => {
     const checkStandalone = () =>
@@ -62,7 +63,7 @@ export function usePWAInstall() {
 
       // On first visit, SW activation + Chromium installability check can take ~1-2s
       if (!promptEv) {
-        const deadline = Date.now() + 1800;
+        const deadline = Date.now() + 2400;
         while (!globalDeferredPrompt && Date.now() < deadline) {
           await new Promise((r) => setTimeout(r, 150));
         }
@@ -84,6 +85,23 @@ export function usePWAInstall() {
       setInstalling(false);
     }
   }, [deferredPrompt]);
+
+  // Automatically trigger native install prompt when opened in a top-level tab via ?autoinstall=1 or #autoinstall=1
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    if (window.self !== window.top) return;
+    if (isInstalled || autoInstallTriggeredRef.current) return;
+
+    const searchParams = new URLSearchParams(window.location.search);
+    const rawHash = window.location.hash ? window.location.hash.replace(/^#/, '') : '';
+    const hashParams = new URLSearchParams(rawHash.startsWith('/') ? rawHash.slice(1) : rawHash);
+    if (searchParams.get('autoinstall') !== '1' && hashParams.get('autoinstall') !== '1') return;
+
+    if (deferredPrompt || globalDeferredPrompt) {
+      autoInstallTriggeredRef.current = true;
+      void install();
+    }
+  }, [deferredPrompt, install, isInstalled]);
 
   return {
     os,

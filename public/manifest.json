@@ -6,9 +6,25 @@
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
+  "display_override": ["window-controls-overlay", "standalone"],
   "background_color": "#F4F7F7",
   "theme_color": "#0D9488",
   "orientation": "any",
+  "categories": ["utilities", "productivity"],
+  "shortcuts": [
+    {
+      "name": "Mirror & Control Phone",
+      "short_name": "Mirror",
+      "description": "Start direct wireless mirroring and remote control",
+      "url": "/?tab=mirror"
+    },
+    {
+      "name": "Send & Receive Files",
+      "short_name": "Files",
+      "description": "Encrypted instant file transfer and clipboard sync",
+      "url": "/?tab=files"
+    }
+  ],
   "icons": [
     {
       "src": "/pwa-192x192.png",

@@ -6,6 +6,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
 import {
+  Bluetooth,
   Cast,
   Check,
   ChevronDown,
@@ -22,6 +23,7 @@ import {
   MonitorSmartphone,
   Moon,
   PhoneIncoming,
+  QrCode,
   RefreshCw,
   Settings,
   ShieldCheck,
@@ -29,19 +31,27 @@ import {
   Sun,
   Trash2,
   UploadCloud,
-  Usb,
+  Volume2,
   WifiOff,
 } from 'lucide-react';
 import { CallsAlertsView, ClipboardView, FilesView } from './components/MinimalViews';
+import { GamesArcade } from './components/GamesArcade';
 import { InstallAppModal } from './components/InstallAppModal';
 import { MobileCompanion } from './components/MobileCompanion';
-import { PhoneStage, SyncedScreenState } from './components/PhoneStage';
+import { PhoneStage } from './components/PhoneStage';
+import { QrScannerModal } from './components/QrScannerModal';
 import { ScamWarningModal } from './components/ScamWarningModal';
 import { ShareScreenSetting } from './components/ShareScreenSetting';
 import { sha256Hex } from './lib/crypto';
 import { showDeviceNotification } from './lib/deviceNotifications';
 import { AdbQuality, useAdbBridge } from './lib/useAdbBridge';
-import { useBridgeClient } from './lib/useBridgeClient';
+import { useBluetoothBridge } from './lib/useBluetoothBridge';
+import {
+  loadTurnRelayConfig,
+  saveTurnRelayConfig,
+  TurnRelayConfig,
+  useBridgeClient,
+} from './lib/useBridgeClient';
 import { usePWAInstall } from './lib/usePWAInstall';
 import {
   BridgeEvent,
@@ -51,7 +61,7 @@ import {
   VideoQualityPreset,
 } from './types/bridge';
 
-type AppNavView = 'mirror' | 'files' | 'clipboard' | 'calls';
+type AppNavView = 'mirror' | 'games' | 'files' | 'clipboard' | 'calls';
 
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
@@ -65,6 +75,25 @@ function generateUniqueRandomCode(): string {
   return `${raw.slice(0, 4)}-${raw.slice(4, 8)}`;
 }
 
+function generateSessionToken(): string {
+  const randomValues = new Uint32Array(16);
+  crypto.getRandomValues(randomValues);
+  let raw = '';
+  for (let i = 0; i < 16; i++) {
+    raw += CODE_ALPHABET[randomValues[i] % CODE_ALPHABET.length];
+  }
+  return raw;
+}
+
+function getOrCreateSessionToken(): string {
+  if (typeof sessionStorage === 'undefined') return generateSessionToken();
+  const existing = sessionStorage.getItem('localdesk_session_token');
+  if (existing && existing.length >= 12) return existing;
+  const fresh = generateSessionToken();
+  sessionStorage.setItem('localdesk_session_token', fresh);
+  return fresh;
+}
+
 function detectDesktopOs(): DesktopPlatform {
   if (typeof navigator === 'undefined') return 'macos';
   const ua = navigator.userAgent.toLowerCase();
@@ -75,25 +104,41 @@ function detectDesktopOs(): DesktopPlatform {
 
 function getOrCreatePermanentId(): string {
   if (typeof localStorage === 'undefined') return '849-201-374';
-  const existing = localStorage.getItem('airdesk_permanent_id');
-  if (existing && /^\d{3}-\d{3}-\d{3}$/.test(existing)) return existing;
+  const existing =
+    localStorage.getItem('localdesk_permanent_id') ||
+    localStorage.getItem('airdesk_permanent_id');
+  if (existing && /^\d{3}-\d{3}-\d{3}$/.test(existing)) {
+    localStorage.setItem('localdesk_permanent_id', existing);
+    localStorage.removeItem('airdesk_permanent_id');
+    return existing;
+  }
   const nums = new Uint32Array(3);
   crypto.getRandomValues(nums);
   const id = Array.from(nums)
     .map((n) => String(100 + (n % 900)))
     .join('-');
-  localStorage.setItem('airdesk_permanent_id', id);
+  localStorage.setItem('localdesk_permanent_id', id);
   return id;
 }
 
 export default function App() {
   const initialParams = useMemo(() => {
     if (typeof window === 'undefined') {
-      return { mode: 'desktop' as const, code: '', openInstall: false };
+      return {
+        mode: 'desktop' as const,
+        code: '',
+        token: '',
+        openInstall: false,
+        autoshare: false,
+        tab: 'mirror' as AppNavView,
+      };
     }
-    const params = new URLSearchParams(window.location.search);
+    const searchParams = new URLSearchParams(window.location.search);
+    const rawHash = window.location.hash ? window.location.hash.replace(/^#/, '') : '';
+    const hashParams = new URLSearchParams(rawHash.startsWith('/') ? rawHash.slice(1) : rawHash);
+    const getParam = (key: string) => hashParams.get(key) ?? searchParams.get(key);
     const path = window.location.pathname.toLowerCase();
-    const explicitMode = params.get('mode');
+    const explicitMode = getParam('mode');
     const isMobileUa = /android|iphone|ipad|ipod/i.test(navigator.userAgent);
     const mode =
       explicitMode === 'mobile'
@@ -103,13 +148,22 @@ export default function App() {
         : isMobileUa
         ? ('mobile' as const)
         : ('desktop' as const);
+    const tabParam = getParam('tab');
+    const tab: AppNavView =
+      tabParam === 'files' || tabParam === 'clipboard' || tabParam === 'calls'
+        ? tabParam
+        : 'mirror';
     return {
       mode,
-      code: (params.get('code') || '').trim().toUpperCase(),
+      code: (getParam('code') || '').trim().toUpperCase(),
+      token: (getParam('token') || '').trim(),
       openInstall:
-        params.get('install') === '1' ||
+        getParam('install') === '1' ||
+        getParam('autoinstall') === '1' ||
         path === '/download' ||
         path === '/install',
+      autoshare: getParam('autoshare') === '1',
+      tab,
     };
   }, []);
 
@@ -119,35 +173,54 @@ export default function App() {
     if (initialParams.code) return initialParams.code;
     const saved =
       typeof localStorage !== 'undefined'
-        ? localStorage.getItem('airdesk_room_code')
+        ? localStorage.getItem('localdesk_room_code') || localStorage.getItem('airdesk_room_code')
         : null;
-    if (saved && saved.length >= 6) return saved;
+    if (saved && saved.length >= 6) {
+      localStorage.setItem('localdesk_room_code', saved);
+      localStorage.removeItem('airdesk_room_code');
+      return saved;
+    }
     const fresh = generateUniqueRandomCode();
-    localStorage.setItem('airdesk_room_code', fresh);
+    localStorage.setItem('localdesk_room_code', fresh);
     return fresh;
   });
 
+  const [sessionToken, setSessionToken] = useState<string>(() => {
+    if (initialParams.token && initialParams.token.length >= 8) {
+      if (typeof sessionStorage !== 'undefined') {
+        sessionStorage.setItem('localdesk_session_token', initialParams.token);
+      }
+      return initialParams.token;
+    }
+    return getOrCreateSessionToken();
+  });
   const [joinCodeInput, setJoinCodeInput] = useState('');
+  const [joinTokenInput, setJoinTokenInput] = useState('');
   const [connectPassInput, setConnectPassInput] = useState('');
   const [connectPasswordHash, setConnectPasswordHash] = useState<string | undefined>(undefined);
+  const [codeRegenerated, setCodeRegenerated] = useState(false);
   const [desktopOs, setDesktopOs] = useState<DesktopPlatform>(() => detectDesktopOs());
   const [deviceName, setDeviceName] = useState<string>(() => {
     const os = detectDesktopOs();
     return os === 'macos' ? 'MacBook' : os === 'linux' ? 'Linux PC' : 'Windows PC';
   });
   const [mobileOs, setMobileOs] = useState<MobilePlatform>('ios');
-  const [activeNav, setActiveNav] = useState<AppNavView>('mirror');
+  const [activeNav, setActiveNav] = useState<AppNavView>(initialParams.tab);
   const [previewMirror, setPreviewMirror] = useState(false);
   const [landscape, setLandscape] = useState(false);
   const [autoClipboardSync, setAutoClipboardSync] = useState(true);
+  const [allowDesktopControl, setAllowDesktopControl] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
-  const [syncedScreen, setSyncedScreen] = useState<SyncedScreenState | null>(null);
   const [adbPanelOpen, setAdbPanelOpen] = useState(false);
   const [adbPairAddr, setAdbPairAddr] = useState('');
   const [adbPairCode, setAdbPairCode] = useState('');
   const [adbConnAddr, setAdbConnAddr] = useState('');
   const [reverseCastActive, setReverseCastActive] = useState(false);
   const [chatInput, setChatInput] = useState('');
+  const [turnConfig, setTurnConfig] = useState<TurnRelayConfig>(
+    () => loadTurnRelayConfig() ?? { urls: '', username: '', credential: '' }
+  );
+  const [turnSaved, setTurnSaved] = useState(false);
 
   const [isDark, setIsDark] = useState<boolean>(() => {
     if (typeof document === 'undefined') return false;
@@ -163,6 +236,12 @@ export default function App() {
   const [showPairingOptions, setShowPairingOptions] = useState<boolean>(false);
   const [showMoreControls, setShowMoreControls] = useState<boolean>(false);
   const [showFirstTimeAdbPair, setShowFirstTimeAdbPair] = useState<boolean>(false);
+  const [showManualAdbEntry, setShowManualAdbEntry] = useState<boolean>(false);
+  const [qrAutoShare, setQrAutoShare] = useState<boolean>(true);
+  const [qrScannerOpen, setQrScannerOpen] = useState<boolean>(false);
+  const [smartViewPromptFrom, setSmartViewPromptFrom] = useState<string | null>(null);
+  const [pendingRemoteAutoMirror, setPendingRemoteAutoMirror] = useState<boolean>(false);
+  const [pendingRemoteBtMirror, setPendingRemoteBtMirror] = useState<boolean>(false);
   const [pendingRemoteAdbPair, setPendingRemoteAdbPair] = useState<{
     pairAddress?: string;
     pairCode?: string;
@@ -172,25 +251,57 @@ export default function App() {
   const pwa = usePWAInstall();
   const lastAutoClipboardRef = useRef<string>('');
   const quickDropInputRef = useRef<HTMLInputElement | null>(null);
+  const allowDesktopControlRef = useRef<boolean>(false);
+  allowDesktopControlRef.current = allowDesktopControl;
+  const bridgePushNotifRef = useRef<
+    ((n: { app: string; sender: string; message: string; canReply: boolean }) => void) | null
+  >(null);
 
   useEffect(() => {
-    localStorage.setItem('airdesk_room_code', roomCode);
+    if (typeof window === 'undefined') return;
+    const searchParams = new URLSearchParams(window.location.search);
+    const hashStr = window.location.hash || '';
+    const hasSecretInSearch = searchParams.has('code') || searchParams.has('token');
+    const hasSecretInHash = hashStr.includes('code=') || hashStr.includes('token=');
+    if (hasSecretInSearch || hasSecretInHash) {
+      searchParams.delete('code');
+      searchParams.delete('token');
+      searchParams.delete('autoshare');
+      const remaining = searchParams.toString();
+      const cleanUrl = `${window.location.pathname}${remaining ? `?${remaining}` : ''}`;
+      window.history.replaceState({}, '', cleanUrl);
+    }
+  }, []);
+
+  useEffect(() => {
+    localStorage.setItem('localdesk_room_code', roomCode);
   }, [roomCode]);
+
+  useEffect(() => {
+    if (typeof sessionStorage !== 'undefined') {
+      sessionStorage.setItem('localdesk_session_token', sessionToken);
+    }
+  }, [sessionToken]);
 
   useEffect(() => {
     fetch('/api/session-info')
       .then((r) => r.json())
-      .then((data: { appUrl?: string; lanUrls?: string[] }) => {
+      .then((data: { appUrl?: string; lanUrls?: string[]; btPanUrls?: string[]; tlsEnabled?: boolean }) => {
         const origin = typeof window !== 'undefined' ? window.location.origin : '';
         if (origin.startsWith('https://')) {
           setBaseAppUrl(origin.replace(/\/$/, ''));
         } else if (data.appUrl) {
           setBaseAppUrl(data.appUrl.replace(/\/$/, ''));
         }
-        if (Array.isArray(data.lanUrls) && data.lanUrls.length > 0) {
-          setLanUrls(data.lanUrls);
+        const combinedLocal = [
+          ...(Array.isArray(data.btPanUrls) ? data.btPanUrls : []),
+          ...(Array.isArray(data.lanUrls) ? data.lanUrls : []),
+        ];
+        if (combinedLocal.length > 0) {
+          setLanUrls(combinedLocal);
           const host = typeof window !== 'undefined' ? window.location.hostname : '';
-          if (host === 'localhost' || host === '127.0.0.1') {
+          const proto = typeof window !== 'undefined' ? window.location.protocol : '';
+          if ((host === 'localhost' || host === '127.0.0.1') && (data.tlsEnabled || proto === 'http:')) {
             setUseLanQr(true);
           }
         }
@@ -198,34 +309,69 @@ export default function App() {
       .catch(() => {});
   }, []);
 
-  const adb = useAdbBridge();
+  const adb = useAdbBridge({
+    roomCode,
+    sessionToken,
+    onNativeNotification: (notif) => {
+      bridgePushNotifRef.current?.({
+        app: notif.app,
+        sender: notif.sender,
+        message: notif.message,
+        canReply: false,
+      });
+    },
+  });
+  const bt = useBluetoothBridge(adb.bridgeOrigin);
+
+  const sendDesktopInputRef = useRef(adb.sendDesktopInput);
+  sendDesktopInputRef.current = adb.sendDesktopInput;
 
   const handleRemoteBridgeEvent = useCallback((event: BridgeEvent) => {
-    if (event.kind === 'screen:sync') {
-      setSyncedScreen((prev) => ({
-        activeApp: event.activeApp,
-        noteDraft: event.noteDraft ?? prev?.noteDraft ?? '',
-        locked: event.locked ?? prev?.locked ?? false,
-        controlCenterOpen: event.controlCenterOpen ?? prev?.controlCenterOpen ?? false,
-      }));
-    } else if (event.kind === 'adb:remote_pair') {
+    if (event.kind === 'adb:remote_pair') {
       setPendingRemoteAdbPair({
         pairAddress: event.pairAddress,
         pairCode: event.pairCode,
         connectAddress: event.connectAddress,
       });
+    } else if (event.kind === 'adb:auto_mirror') {
+      setPendingRemoteAutoMirror(true);
+    } else if (event.kind === 'bluetooth:mirror_request') {
+      setPendingRemoteBtMirror(true);
+    } else if (event.kind === 'smartview:connect_request') {
+      setSmartViewPromptFrom(event.deviceName ?? 'Phone');
+    } else if (event.kind === 'desktop:input') {
+      if (allowDesktopControlRef.current) {
+        void sendDesktopInputRef.current({
+          action: event.action,
+          x: event.x,
+          y: event.y,
+          dx: event.dx,
+          dy: event.dy,
+          button: event.button,
+          deltaY: event.deltaY,
+          key: event.key,
+          text: event.text,
+        });
+      }
     }
   }, []);
 
   const bridge = useBridgeClient({
     role: 'desktop',
     roomCode,
+    sessionToken,
     deviceName,
     platform: desktopOs,
     connectPasswordHash,
-    externalSharingLabel: adb.streaming ? 'Android Screen (ADB)' : null,
+    externalSharingLabel: adb.streaming
+      ? bt.connectedDevice
+        ? `Bluetooth Mirror (${bt.connectedDevice.name})`
+        : 'Android Screen (Encrypted)'
+      : null,
     onRemoteEvent: handleRemoteBridgeEvent,
   });
+
+  bridgePushNotifRef.current = bridge.pushNotification;
 
   useEffect(() => {
     if (!pendingRemoteAdbPair) return;
@@ -241,6 +387,34 @@ export default function App() {
       );
     })();
   }, [pendingRemoteAdbPair, adb, bridge]);
+
+  useEffect(() => {
+    if (!pendingRemoteAutoMirror) return;
+    setPendingRemoteAutoMirror(false);
+    (async () => {
+      setPreviewMirror(true);
+      setAdbPanelOpen(true);
+      const res = await adb.autoConnectWifiAdb();
+      await bridge.sendEvent(
+        { kind: 'adb:remote_status', ok: res.ok, message: res.message },
+        { queueIfOffline: false }
+      );
+    })();
+  }, [pendingRemoteAutoMirror, adb, bridge]);
+
+  useEffect(() => {
+    if (!pendingRemoteBtMirror) return;
+    setPendingRemoteBtMirror(false);
+    (async () => {
+      setPreviewMirror(true);
+      setAdbPanelOpen(true);
+      const res = await adb.connectViaBluetooth();
+      await bridge.sendEvent(
+        { kind: 'adb:remote_status', ok: res.ok, message: res.message },
+        { queueIfOffline: false }
+      );
+    })();
+  }, [pendingRemoteBtMirror, adb, bridge]);
 
   useEffect(() => {
     if (adb.streaming) {
@@ -280,14 +454,56 @@ export default function App() {
   };
 
   const handleRegenerateCode = useCallback(() => {
-    setRoomCode(generateUniqueRandomCode());
-  }, []);
+    let nextCode = generateUniqueRandomCode();
+    while (nextCode === roomCode) {
+      nextCode = generateUniqueRandomCode();
+    }
+    const nextToken = generateSessionToken();
+    try {
+      localStorage.setItem('localdesk_room_code', nextCode);
+      sessionStorage.setItem('localdesk_session_token', nextToken);
+    } catch {
+      // Ignore storage failures
+    }
+    setJoinCodeInput('');
+    setJoinTokenInput('');
+    bridge.disconnect();
+    setRoomCode(nextCode);
+    setSessionToken(nextToken);
+    setCodeRegenerated(true);
+    window.setTimeout(() => setCodeRegenerated(false), 1800);
+    window.setTimeout(() => {
+      bridge.reconnect();
+    }, 80);
+  }, [bridge, roomCode]);
 
   const handleDisconnect = useCallback(() => {
     bridge.disconnect();
     adb.stopMirror();
+    bt.disconnectBluetooth();
     setPreviewMirror(false);
-  }, [adb, bridge]);
+    setAdbPanelOpen(false);
+    setReverseCastActive(false);
+    setAllowDesktopControl(false);
+    setActiveNav('mirror');
+    setRoomCode(generateUniqueRandomCode());
+    setSessionToken(generateSessionToken());
+    setQrScannerOpen(true);
+  }, [adb, bridge, bt]);
+
+  const handleConnectViaBluetooth = useCallback(async () => {
+    const gattPromise =
+      bt.webBtSupported && !bt.connectedDevice ? bt.pairWebBluetooth() : Promise.resolve(null);
+    const btRes = await adb.connectViaBluetooth();
+    const gattRes = await gattPromise;
+    await bt.refreshBluetoothStatus();
+    if (btRes.ok && btRes.btPanActive) {
+      setUseLanQr(true);
+    }
+    if (adb.devices.some((d) => d.state === 'device') || gattRes?.ok) {
+      setAdbPanelOpen(true);
+    }
+  }, [adb, bt]);
 
   const handleCopy = async (text: string, key: string) => {
     try {
@@ -317,7 +533,7 @@ export default function App() {
       await bridge.requestDeviceNotifications();
       void showDeviceNotification('Screen Share Security Reminder', {
         body: 'Never share your screen or banking/OTP codes with strangers or unsolicited callers.',
-        tag: 'airdesk-scam-warning',
+        tag: 'localdesk-scam-warning',
       });
       if (!navigator.mediaDevices?.getDisplayMedia) return;
       const stream = await navigator.mediaDevices.getDisplayMedia({
@@ -354,16 +570,24 @@ export default function App() {
     [adb, bridge]
   );
 
-  const activeQrBase = useLanQr && lanUrls[0] ? lanUrls[0].replace(/\/$/, '') : baseAppUrl;
-  const pairingUrl = `${activeQrBase}/?mode=mobile&code=${roomCode}`;
-  const downloadAppUrl = `${baseAppUrl}/?install=1`;
+  const btOrLanUrls = bt.btPanUrls.length > 0 ? [...bt.btPanUrls, ...lanUrls] : lanUrls;
+  const activeQrBase =
+    useLanQr && btOrLanUrls[0]
+      ? btOrLanUrls[0].replace(/\/$/, '')
+      : baseAppUrl;
+  const pairingUrl = `${activeQrBase}/#mode=mobile&code=${encodeURIComponent(roomCode)}&token=${encodeURIComponent(sessionToken)}${qrAutoShare ? '&autoshare=1' : ''}`;
+  const downloadAppUrl = `${baseAppUrl}/?autoinstall=1`;
+
+  const isPaired = bridge.stage === 'connected' || adb.streaming;
 
   if (viewMode === 'mobile') {
     return (
       <MobileCompanion
         initialRoomCode={roomCode}
+        initialSessionToken={sessionToken}
         downloadAppUrl={downloadAppUrl}
         initialOpenInstall={initialParams.openInstall}
+        initialAutoShare={initialParams.autoshare}
         onSwitchToDesktop={() => {
           setViewMode('desktop');
           window.history.replaceState({}, '', '/');
@@ -372,7 +596,6 @@ export default function App() {
     );
   }
 
-  const isPaired = bridge.stage === 'connected' || adb.streaming;
   const showMirrorStage = isPaired || previewMirror;
   const activeNotificationCount = bridge.notifications.length;
 
@@ -391,6 +614,7 @@ export default function App() {
           {(
             [
               { id: 'mirror', label: 'Mirror' },
+              { id: 'games', label: 'Games' },
               { id: 'files', label: 'Send & Receive' },
               { id: 'clipboard', label: 'Clipboard' },
               { id: 'calls', label: 'Calls & Alerts' },
@@ -413,17 +637,7 @@ export default function App() {
           ))}
         </nav>
 
-        <div className="shrink-0 flex items-center gap-2">
-          {!pwa.isInstalled && (
-            <button
-              type="button"
-              onClick={() => setInstallModalOpen(true)}
-              className="px-3 py-2 text-xs font-medium rounded-xl border border-slate-200 dark:border-slate-700 hover:border-teal-500 text-slate-700 dark:text-slate-200 transition-colors whitespace-nowrap shrink-0 inline-flex items-center gap-1.5"
-            >
-              <Download className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />
-              Install App
-            </button>
-          )}
+        <div className="shrink-0 flex items-center">
           {isPaired ? (
             <button
               type="button"
@@ -446,9 +660,16 @@ export default function App() {
             <button
               type="button"
               onClick={handleRegenerateCode}
-              className="px-4 py-2 text-xs font-medium rounded-xl bg-teal-600 hover:bg-teal-500 text-white transition-colors whitespace-nowrap shrink-0"
+              className="px-4 py-2 text-xs font-medium rounded-xl bg-teal-600 hover:bg-teal-500 text-white transition-colors whitespace-nowrap shrink-0 inline-flex items-center gap-1.5"
             >
-              New Code
+              {codeRegenerated ? (
+                <>
+                  <Check className="w-3.5 h-3.5" />
+                  Updated
+                </>
+              ) : (
+                'New Code'
+              )}
             </button>
           )}
         </div>
@@ -468,6 +689,87 @@ export default function App() {
           >
             Notification Details
           </button>
+        </div>
+      )}
+
+      {/* Locate Ring Banner */}
+      {bridge.ringingAlert && (
+        <div className="bg-amber-500/15 border-b border-amber-500/40 px-6 py-2.5 flex items-center justify-between gap-4 text-xs text-amber-950 dark:text-amber-100">
+          <div className="flex items-center gap-2 min-w-0">
+            <Volume2 className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+            <span className="font-semibold">
+              Find My Device ring from {bridge.ringingAlert.fromDevice}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={bridge.dismissRingAlert}
+            className="px-3 py-1 rounded-lg bg-amber-600 text-white text-xs font-semibold shrink-0"
+          >
+            Silence
+          </button>
+        </div>
+      )}
+
+      {/* Smart View Connection Prompt */}
+      {smartViewPromptFrom && (
+        <div className="bg-teal-600/10 border-b border-teal-500/40 px-6 py-2.5 flex items-center justify-between gap-4 text-xs">
+          <div className="flex items-center gap-2 min-w-0">
+            <Cast className="w-4 h-4 text-teal-600 dark:text-teal-400 shrink-0" />
+            <span className="font-medium text-slate-900 dark:text-white truncate">
+              {smartViewPromptFrom} requested a direct Smart View / Wireless Display link
+            </span>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                void adb.launchSmartView('receiver');
+                setSmartViewPromptFrom(null);
+              }}
+              className="px-3 py-1 rounded-lg bg-teal-600 text-white text-xs font-semibold"
+            >
+              Open Receiver
+            </button>
+            <button
+              type="button"
+              onClick={() => setSmartViewPromptFrom(null)}
+              className="text-slate-500 hover:text-slate-800 dark:hover:text-white"
+            >
+              Dismiss
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Incoming Remote URL Handoff Banner */}
+      {bridge.pendingOpenUrl && (
+        <div className="bg-white dark:bg-[#12191C] border-b border-slate-200 dark:border-slate-800 px-6 py-2.5 flex items-center justify-between gap-4 text-xs">
+          <div className="flex items-center gap-2 min-w-0">
+            <ExternalLink className="w-4 h-4 text-teal-600 dark:text-teal-400 shrink-0" />
+            <span className="font-medium truncate">
+              Link from {bridge.pendingOpenUrl.fromDevice}:{' '}
+              <span className="font-mono text-slate-500">{bridge.pendingOpenUrl.url}</span>
+            </span>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <a
+              href={bridge.pendingOpenUrl.url}
+              target="_blank"
+              rel="noreferrer"
+              onClick={bridge.dismissPendingOpenUrl}
+              className="px-3 py-1 rounded-lg bg-teal-600 text-white text-xs font-semibold"
+            >
+              Open in Browser
+            </a>
+            <button
+              type="button"
+              onClick={bridge.dismissPendingOpenUrl}
+              className="text-slate-500 hover:text-slate-800 dark:hover:text-white"
+            >
+              Dismiss
+            </button>
+          </div>
         </div>
       )}
 
@@ -514,7 +816,7 @@ export default function App() {
       )}
 
       {/* Main Canvas */}
-      <main className="flex-1 flex flex-col justify-center px-6 py-8">
+      <main className="flex-1 flex flex-col justify-center px-4 sm:px-6 pt-6 pb-20 md:py-8">
         {activeNav === 'mirror' && !showMirrorStage && (
           <div className="max-w-4xl w-full mx-auto space-y-6">
             <div className="flex flex-wrap items-end justify-between gap-4">
@@ -555,6 +857,25 @@ export default function App() {
               </div>
             </div>
 
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#12191C] px-4 py-3">
+                <div className="font-semibold text-slate-900 dark:text-white">
+                  1. Quick Browser Mirror
+                </div>
+                <p className="text-slate-500 dark:text-slate-400 mt-0.5">
+                  Scan QR or enter code on any phone to view screens, cast your laptop, and drop files with zero installs.
+                </p>
+              </div>
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#12191C] px-4 py-3">
+                <div className="font-semibold text-slate-900 dark:text-white">
+                  2. Full Native Control (Android APK / Local Helper)
+                </div>
+                <p className="text-slate-500 dark:text-slate-400 mt-0.5">
+                  Scan the same QR with the LocalDesk Android app for encrypted H.264 touch control &amp; live phone alerts.
+                </p>
+              </div>
+            </div>
+
             <div className="grid grid-cols-1 md:grid-cols-2 gap-6 items-stretch">
               {/* Left Card: Connect with Code */}
               <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#12191C] p-6 flex flex-col justify-between gap-5">
@@ -565,10 +886,19 @@ export default function App() {
                       <button
                         type="button"
                         onClick={handleRegenerateCode}
-                        className="text-teal-600 dark:text-teal-400 hover:underline flex items-center gap-1"
+                        className="text-teal-600 dark:text-teal-400 hover:underline flex items-center gap-1 font-medium"
                       >
-                        <RefreshCw className="w-3 h-3" />
-                        New Code
+                        {codeRegenerated ? (
+                          <>
+                            <Check className="w-3 h-3" />
+                            Updated!
+                          </>
+                        ) : (
+                          <>
+                            <RefreshCw className="w-3 h-3" />
+                            New Code
+                          </>
+                        )}
                       </button>
                     </div>
                     <div className="flex items-center justify-between gap-3">
@@ -593,6 +923,21 @@ export default function App() {
                         )}
                       </button>
                     </div>
+                    <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-slate-200/70 dark:border-slate-800/80 text-[11px] text-slate-500 dark:text-slate-400">
+                      <span className="truncate">
+                        Passkey:{' '}
+                        <span className="font-mono font-medium text-slate-700 dark:text-slate-200">
+                          {sessionToken}
+                        </span>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => handleCopy(sessionToken, 'session-token')}
+                        className="text-teal-600 dark:text-teal-400 hover:underline shrink-0"
+                      >
+                        {copiedKey === 'session-token' ? 'Copied' : 'Copy'}
+                      </button>
+                    </div>
                   </div>
 
                   <form
@@ -607,8 +952,12 @@ export default function App() {
                         } else {
                           setConnectPasswordHash(undefined);
                         }
+                        if (joinTokenInput.trim()) {
+                          setSessionToken(joinTokenInput.trim());
+                        }
                         setRoomCode(clean);
                         setJoinCodeInput('');
+                        setJoinTokenInput('');
                       }
                     }}
                     className="space-y-2"
@@ -631,6 +980,13 @@ export default function App() {
                         Connect
                       </button>
                     </div>
+                    <input
+                      type="text"
+                      value={joinTokenInput}
+                      onChange={(e) => setJoinTokenInput(e.target.value.trim())}
+                      placeholder="Pairing passkey (shown on peer)"
+                      className="w-full px-3 py-2 text-xs font-mono rounded-xl bg-[#F4F7F7] dark:bg-slate-900 border border-slate-200 dark:border-slate-800 focus:outline-none focus:border-teal-500"
+                    />
                     {bridge.roomError && (
                       <p className="text-xs text-rose-600 dark:text-rose-400">{bridge.roomError}</p>
                     )}
@@ -752,7 +1108,9 @@ export default function App() {
                     <span>Scan QR with Phone</span>
                   </div>
                   <p className="text-xs text-slate-500 dark:text-slate-400 max-w-xs">
-                    Point your phone camera here to connect wirelessly in one tap.
+                    {qrAutoShare
+                      ? 'Scan with your phone camera to connect and start sharing your screen right away.'
+                      : 'Point your phone camera here to connect wirelessly in one tap.'}
                   </p>
                 </div>
 
@@ -761,52 +1119,99 @@ export default function App() {
                 </div>
 
                 <div className="w-full space-y-2.5">
-                  <div className="grid grid-cols-2 gap-2.5">
+                  <label className="inline-flex items-center justify-center gap-2 text-xs text-slate-600 dark:text-slate-300 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={qrAutoShare}
+                      onChange={(e) => setQrAutoShare(e.target.checked)}
+                      className="rounded border-slate-300 text-teal-600 focus:ring-teal-500"
+                    />
+                    <span>Auto-start screen share on scan</span>
+                  </label>
+                  <div className="grid grid-cols-3 gap-2">
                     <button
                       type="button"
-                      onClick={() => handleCopy(pairingUrl, 'pair-url')}
-                      className="py-2.5 px-3 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-medium flex items-center justify-center gap-1.5 hover:border-teal-500"
+                      onClick={() => void adb.launchSmartView('receiver')}
+                      className="py-2.5 px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-medium flex items-center justify-center gap-1.5 hover:border-teal-500 whitespace-nowrap"
                     >
-                      {copiedKey === 'pair-url' ? (
-                        <>
-                          <Check className="w-3.5 h-3.5 text-teal-600" />
-                          Copied
-                        </>
-                      ) : (
-                        <>
-                          <Copy className="w-3.5 h-3.5" />
-                          Copy Link
-                        </>
-                      )}
+                      <Cast className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />
+                      Smart View
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleConnectViaBluetooth()}
+                      className="py-2.5 px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-medium flex items-center justify-center gap-1.5 hover:border-teal-500 whitespace-nowrap"
+                    >
+                      <Bluetooth className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />
+                      {bt.connectedDevice ? bt.connectedDevice.name : 'Bluetooth'}
                     </button>
                     <a
                       href={pairingUrl}
                       target="_blank"
                       rel="noreferrer"
-                      className="py-2.5 px-3 rounded-xl bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold flex items-center justify-center gap-1.5"
+                      className="py-2.5 px-2.5 rounded-xl bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap"
                     >
                       <ExternalLink className="w-3.5 h-3.5" />
-                      Open Phone View
+                      Phone View
                     </a>
                   </div>
-                  {lanUrls.length > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => setUseLanQr((v) => !v)}
-                      className="text-[11px] font-mono text-teal-600 dark:text-teal-400 hover:underline"
-                    >
-                      {useLanQr
-                        ? `Offline LAN QR (${lanUrls[0]})`
-                        : `Use Offline LAN QR (${lanUrls[0]})`}
-                    </button>
+                  {(bt.btMessage || bt.btPanActive || adb.statusMessage) && (
+                    <p className="text-[11px] text-teal-600 dark:text-teal-400 leading-snug">
+                      {adb.statusMessage ||
+                        bt.btMessage ||
+                        `Bluetooth PAN link ready (${bt.btPanUrls[0]}) — no Wi-Fi or IP typing needed.`}
+                    </p>
+                  )}
+                  {btOrLanUrls.length > 0 && (
+                    <div className="space-y-1">
+                      <button
+                        type="button"
+                        onClick={() => setUseLanQr((v) => !v)}
+                        className="text-[11px] font-mono text-teal-600 dark:text-teal-400 hover:underline"
+                      >
+                        {useLanQr
+                          ? bt.btPanUrls.length > 0
+                            ? `Using Bluetooth PAN QR (${btOrLanUrls[0]}) · Switch to HTTPS`
+                            : `Using Local Direct QR (${btOrLanUrls[0]}) · Switch to HTTPS`
+                          : bt.btPanUrls.length > 0
+                          ? `Use Bluetooth PAN QR (${bt.btPanUrls[0]})`
+                          : `Use Local Direct QR (${btOrLanUrls[0]})`}
+                      </button>
+                      {activeQrBase.startsWith('http://') && (
+                        <p className="text-[11px] text-amber-600 dark:text-amber-400 leading-snug">
+                          HTTP local QR supports Files, Clipboard, ADB &amp; Smart View; browser screen capture requires HTTPS or the Native Android app.
+                        </p>
+                      )}
+                    </div>
                   )}
                   <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1 pt-0.5 text-xs">
                     <button
                       type="button"
-                      onClick={() => setPreviewMirror(true)}
-                      className="text-slate-600 dark:text-slate-300 hover:text-teal-600 dark:hover:text-teal-400"
+                      onClick={() => setQrScannerOpen(true)}
+                      className="text-teal-600 dark:text-teal-400 hover:underline flex items-center gap-1"
                     >
-                      Open Mirror Window
+                      <QrCode className="w-3 h-3" />
+                      Scan Phone QR
+                    </button>
+                    <span className="text-slate-300 dark:text-slate-700" aria-hidden="true">
+                      ·
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => handleCopy(pairingUrl, 'pair-url')}
+                      className="text-slate-600 dark:text-slate-300 hover:text-teal-600 dark:hover:text-teal-400 flex items-center gap-1"
+                    >
+                      {copiedKey === 'pair-url' ? (
+                        <>
+                          <Check className="w-3 h-3 text-teal-600" />
+                          Copied Link
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3 h-3" />
+                          Copy Link
+                        </>
+                      )}
                     </button>
                     <span className="text-slate-300 dark:text-slate-700" aria-hidden="true">
                       ·
@@ -834,13 +1239,14 @@ export default function App() {
                 onChangeMobileOs={setMobileOs}
                 desktopOs={desktopOs}
                 remoteStream={bridge.remoteStream}
+                remoteFallbackFrameUrl={bridge.remoteFallbackFrameUrl}
                 adbFrameUrl={adb.adbFrameUrl}
+                adbMediaStream={adb.adbMediaStream}
                 adbDeviceName={adb.selectedDevice?.model}
                 onAdbTap={adb.sendAdbTap}
                 onAdbSwipe={adb.sendAdbSwipe}
                 onAdbKey={adb.sendAdbKey}
                 onAdbText={adb.sendAdbText}
-                syncedScreen={syncedScreen}
                 remotePeer={bridge.remotePeer}
                 isConnected={bridge.stage === 'connected'}
                 landscape={landscape}
@@ -848,19 +1254,26 @@ export default function App() {
                 onSendEvent={bridge.sendEvent}
                 onDropFiles={handleUnifiedFileDrop}
                 onPushClipboardText={bridge.sendClipboard}
-                clipboardHistory={bridge.clipboardHistory}
-                fileTransfers={bridge.fileTransfers}
-                notifications={bridge.notifications}
                 activeCall={bridge.activeCall}
                 onOpenCallsView={() => setActiveNav('calls')}
                 viewOnly={bridge.permissions.viewOnly}
                 privacyCurtain={bridge.privacyCurtain}
                 laserPoints={bridge.laserPoints}
                 onLaserPoint={bridge.sendLaserPoint}
+                whiteboardStrokes={bridge.whiteboardStrokes}
+                onWhiteboardStroke={bridge.sendWhiteboardStroke}
+                onClearWhiteboard={bridge.clearWhiteboard}
+                onSendScannedImage={async (dataUrl, caption) =>
+                  bridge.sendClipboardImage(dataUrl, 'image/jpeg', caption)
+                }
+                onOpenSmartView={() => void adb.launchSmartView('receiver')}
+                smartViewLabel={adb.smartViewStatus?.launchLabel}
                 onRequestMobileMirror={(mode) =>
                   bridge.sendEvent({ kind: 'screen:request_mirror', mode })
                 }
                 onOpenAdbSetup={() => setAdbPanelOpen(true)}
+                onConnectBluetooth={() => void handleConnectViaBluetooth()}
+                bluetoothDeviceName={bt.connectedDevice?.name ?? null}
               />
             </div>
 
@@ -1000,7 +1413,21 @@ export default function App() {
                 </div>
               )}
 
-              {/* Collapsible Drawer 1: Android USB / Wi-Fi Full Control */}
+              {reverseCastActive && (
+                <label className="flex items-center justify-between gap-2 p-2.5 rounded-xl border border-teal-500/35 bg-teal-500/5 text-xs cursor-pointer select-none">
+                  <span className="font-medium text-slate-800 dark:text-slate-100">
+                    Allow phone to control PC mouse &amp; keyboard
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={allowDesktopControl}
+                    onChange={(e) => setAllowDesktopControl(e.target.checked)}
+                    className="rounded border-slate-300 text-teal-600 focus:ring-teal-500"
+                  />
+                </label>
+              )}
+
+              {/* Collapsible Drawer 1: Native Android & Local Control */}
               <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-2.5">
                 <button
                   type="button"
@@ -1008,8 +1435,8 @@ export default function App() {
                   className="w-full flex items-center justify-between text-xs font-semibold text-slate-900 dark:text-white"
                 >
                   <span className="flex items-center gap-1.5">
-                    <Usb className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />
-                    Android Full Control (USB / Wi-Fi)
+                    <Bluetooth className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />
+                    Native Android &amp; Local Control
                   </span>
                   <ChevronDown
                     className={`w-4 h-4 text-slate-400 transition-transform ${adbPanelOpen ? 'rotate-180' : ''}`}
@@ -1018,15 +1445,56 @@ export default function App() {
 
                 {adbPanelOpen && (
                   <div className="space-y-2.5 text-xs">
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => void adb.launchSmartView('receiver')}
+                        disabled={adb.smartViewBusy}
+                        className="py-2.5 px-2.5 rounded-xl bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap"
+                      >
+                        <Cast className="w-3.5 h-3.5" />
+                        Smart View Receiver
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleConnectViaBluetooth()}
+                        className="py-2.5 px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 hover:border-teal-500 text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap"
+                      >
+                        <Bluetooth className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />
+                        {bt.connectedDevice ? bt.connectedDevice.name : 'Bluetooth'}
+                      </button>
+                    </div>
+                    {adb.smartViewStatus?.discoveredDisplays &&
+                      adb.smartViewStatus.discoveredDisplays.length > 0 && (
+                        <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-2.5 space-y-1 text-[11px]">
+                          <div className="font-semibold text-slate-700 dark:text-slate-200">
+                            Nearby Cast / Smart View Displays
+                          </div>
+                          {adb.smartViewStatus.discoveredDisplays.map((d) => (
+                            <div key={`${d.name}-${d.address}`} className="flex justify-between text-slate-500">
+                              <span className="truncate">{d.name}</span>
+                              <span className="font-mono shrink-0 ml-2">{d.protocol}</span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    {bt.btMessage && (
+                      <p className="text-[11px] text-teal-600 dark:text-teal-400 leading-snug">
+                        {bt.btMessage}
+                      </p>
+                    )}
+
                     {adb.bridgeOrigin === 'none' ? (
                       <div className="rounded-xl bg-[#F4F7F7] dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 p-3 space-y-2">
                         <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
-                          For full Android screen &amp; touch control, run the local helper once on your computer:
+                          {adb.isRemoteHosted
+                            ? 'Running on cloud preview: this browser tab cannot access your laptop USB/Bluetooth ports until you run the LocalDesk Helper or Native Rust Server on your computer:'
+                            : 'For full Android screen & touch control over Bluetooth PAN or USB, run the local helper once on your computer:'}
                         </p>
                         <div className="grid grid-cols-2 gap-1.5">
                           <a
                             href="/api/adb/bridge-script"
-                            download="airdesk-local-bridge.mjs"
+                            download="localdesk-local-bridge.mjs"
                             className="py-2 px-2.5 rounded-lg bg-teal-600 hover:bg-teal-500 text-white text-[11px] font-medium flex items-center justify-center gap-1 whitespace-nowrap"
                           >
                             <Download className="w-3.5 h-3.5" />
@@ -1036,7 +1504,7 @@ export default function App() {
                             type="button"
                             onClick={() =>
                               handleCopy(
-                                `curl -sL "${baseAppUrl}/api/adb/bridge-script" -o airdesk-local-bridge.mjs && node airdesk-local-bridge.mjs`,
+                                `curl -sL "${baseAppUrl}/api/adb/bridge-script" -o localdesk-local-bridge.mjs && node localdesk-local-bridge.mjs`,
                                 'adb-unix'
                               )
                             }
@@ -1089,67 +1557,101 @@ export default function App() {
                           </div>
                         ))}
 
-                        <form
-                          onSubmit={(e) => {
-                            e.preventDefault();
-                            if (adbConnAddr.trim()) adb.connectDevice(adbConnAddr.trim());
-                          }}
-                          className="flex items-center gap-1.5"
-                        >
-                          <input
-                            type="text"
-                            value={adbConnAddr}
-                            onChange={(e) => setAdbConnAddr(e.target.value)}
-                            placeholder="Phone IP:Port (e.g. 192.168.1.42:5555)"
-                            className="flex-1 px-2.5 py-1.5 text-[11px] font-mono rounded-lg bg-[#F4F7F7] dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
-                          />
+                        <div className="grid grid-cols-2 gap-1.5">
                           <button
-                            type="submit"
-                            className="px-2.5 py-1.5 rounded-lg bg-slate-900 dark:bg-slate-800 text-white text-[11px]"
+                            type="button"
+                            onClick={() => setQrScannerOpen(true)}
+                            className="py-2 px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 hover:border-teal-500 text-[11px] font-medium flex items-center justify-center gap-1.5 whitespace-nowrap"
                           >
-                            Connect
+                            <QrCode className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />
+                            Scan Phone QR
                           </button>
-                        </form>
+                          <button
+                            type="button"
+                            onClick={() => void adb.connectViaBluetooth()}
+                            className="py-2 px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 hover:border-teal-500 text-[11px] font-medium flex items-center justify-center gap-1 whitespace-nowrap"
+                          >
+                            <RefreshCw className="w-3 h-3 text-teal-600 dark:text-teal-400" />
+                            Auto-Discover
+                          </button>
+                        </div>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                          Pair phone via Bluetooth (+ Bluetooth Tethering) or hold your QR code to the camera — no IP typing needed.
+                        </p>
 
                         <button
                           type="button"
-                          onClick={() => setShowFirstTimeAdbPair((v) => !v)}
-                          className="text-[11px] text-teal-600 dark:text-teal-400 hover:underline"
+                          onClick={() => setShowManualAdbEntry((v) => !v)}
+                          className="text-[11px] text-slate-500 dark:text-slate-400 hover:text-teal-600 dark:hover:text-teal-400 underline"
                         >
-                          {showFirstTimeAdbPair ? 'Hide 6-digit pairing' : 'First time? Pair with 6-digit code'}
+                          {showManualAdbEntry ? 'Hide manual IP & port' : 'Or enter IP & port manually'}
                         </button>
 
-                        {showFirstTimeAdbPair && (
-                          <form
-                            onSubmit={(e) => {
-                              e.preventDefault();
-                              if (adbPairAddr.trim() && adbPairCode.trim()) {
-                                adb.pairDevice(adbPairAddr.trim(), adbPairCode.trim());
-                              }
-                            }}
-                            className="grid grid-cols-[1fr_72px_auto] gap-1.5"
-                          >
-                            <input
-                              type="text"
-                              value={adbPairAddr}
-                              onChange={(e) => setAdbPairAddr(e.target.value)}
-                              placeholder="Pair IP:Port"
-                              className="px-2.5 py-1.5 text-[11px] font-mono rounded-lg bg-[#F4F7F7] dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
-                            />
-                            <input
-                              type="text"
-                              value={adbPairCode}
-                              onChange={(e) => setAdbPairCode(e.target.value)}
-                              placeholder="Code"
-                              className="px-2 py-1.5 text-[11px] font-mono rounded-lg bg-[#F4F7F7] dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
-                            />
-                            <button
-                              type="submit"
-                              className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-[11px]"
+                        {showManualAdbEntry && (
+                          <div className="space-y-2 pt-1">
+                            <form
+                              onSubmit={(e) => {
+                                e.preventDefault();
+                                if (adbConnAddr.trim()) adb.connectDevice(adbConnAddr.trim());
+                              }}
+                              className="flex items-center gap-1.5"
                             >
-                              Pair
+                              <input
+                                type="text"
+                                value={adbConnAddr}
+                                onChange={(e) => setAdbConnAddr(e.target.value)}
+                                placeholder="Phone IP:Port (e.g. 192.168.1.42:5555)"
+                                className="flex-1 px-2.5 py-1.5 text-[11px] font-mono rounded-lg bg-[#F4F7F7] dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
+                              />
+                              <button
+                                type="submit"
+                                className="px-2.5 py-1.5 rounded-lg bg-slate-900 dark:bg-slate-800 text-white text-[11px]"
+                              >
+                                Connect
+                              </button>
+                            </form>
+
+                            <button
+                              type="button"
+                              onClick={() => setShowFirstTimeAdbPair((v) => !v)}
+                              className="text-[11px] text-teal-600 dark:text-teal-400 hover:underline"
+                            >
+                              {showFirstTimeAdbPair ? 'Hide 6-digit pairing' : 'First time? Pair with 6-digit code'}
                             </button>
-                          </form>
+
+                            {showFirstTimeAdbPair && (
+                              <form
+                                onSubmit={(e) => {
+                                  e.preventDefault();
+                                  if (adbPairAddr.trim() && adbPairCode.trim()) {
+                                    adb.pairDevice(adbPairAddr.trim(), adbPairCode.trim());
+                                  }
+                                }}
+                                className="grid grid-cols-[1fr_72px_auto] gap-1.5"
+                              >
+                                <input
+                                  type="text"
+                                  value={adbPairAddr}
+                                  onChange={(e) => setAdbPairAddr(e.target.value)}
+                                  placeholder="Pair IP:Port"
+                                  className="px-2.5 py-1.5 text-[11px] font-mono rounded-lg bg-[#F4F7F7] dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
+                                />
+                                <input
+                                  type="text"
+                                  value={adbPairCode}
+                                  onChange={(e) => setAdbPairCode(e.target.value)}
+                                  placeholder="Code"
+                                  className="px-2 py-1.5 text-[11px] font-mono rounded-lg bg-[#F4F7F7] dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
+                                />
+                                <button
+                                  type="submit"
+                                  className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-[11px]"
+                                >
+                                  Pair
+                                </button>
+                              </form>
+                            )}
+                          </div>
                         )}
 
                         {adb.statusMessage && (
@@ -1235,6 +1737,16 @@ export default function App() {
                       onOpenAdbSettings={adb.openAndroidSettings}
                       compact
                     />
+
+                    <label className="flex items-center justify-between gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer select-none">
+                      <span>Allow connected phone to control PC mouse &amp; keys</span>
+                      <input
+                        type="checkbox"
+                        checked={allowDesktopControl}
+                        onChange={(e) => setAllowDesktopControl(e.target.checked)}
+                        className="rounded border-slate-300 text-teal-600 focus:ring-teal-500"
+                      />
+                    </label>
 
                     <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-[#F4F7F7] dark:bg-slate-900">
                       {(
@@ -1342,6 +1854,70 @@ export default function App() {
                       </form>
                     </div>
 
+                    <div className="space-y-1.5 pt-2 border-t border-slate-200 dark:border-slate-800">
+                      <div className="text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                        TURN Relay (Optional for 5G / Strict Firewalls)
+                      </div>
+                      <input
+                        type="text"
+                        value={turnConfig.urls}
+                        onChange={(e) => setTurnConfig((c) => ({ ...c, urls: e.target.value }))}
+                        placeholder="turn:relay.example.com:3478"
+                        className="w-full px-2.5 py-1.5 text-[11px] font-mono rounded-lg bg-[#F4F7F7] dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
+                      />
+                      <div className="grid grid-cols-[1fr_1fr_auto] gap-1.5">
+                        <input
+                          type="text"
+                          value={turnConfig.username || ''}
+                          onChange={(e) =>
+                            setTurnConfig((c) => ({ ...c, username: e.target.value }))
+                          }
+                          placeholder="Username"
+                          className="px-2 py-1.5 text-[11px] rounded-lg bg-[#F4F7F7] dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
+                        />
+                        <input
+                          type="password"
+                          value={turnConfig.credential || ''}
+                          onChange={(e) =>
+                            setTurnConfig((c) => ({ ...c, credential: e.target.value }))
+                          }
+                          placeholder="Credential"
+                          className="px-2 py-1.5 text-[11px] rounded-lg bg-[#F4F7F7] dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            saveTurnRelayConfig(turnConfig.urls.trim() ? turnConfig : null);
+                            setTurnSaved(true);
+                            setTimeout(() => setTurnSaved(false), 1800);
+                          }}
+                          className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:border-teal-500 text-[11px] font-medium"
+                        >
+                          {turnSaved ? 'Saved' : 'Save'}
+                        </button>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => void bridge.sendDeviceRing(true)}
+                      className="w-full py-2 px-3 rounded-xl border border-slate-200 dark:border-slate-700 hover:border-teal-500 text-xs font-medium flex items-center justify-center gap-1.5"
+                    >
+                      <Volume2 className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />
+                      Find / Ring Paired Phone
+                    </button>
+
+                    {!pwa.isInstalled && (
+                      <button
+                        type="button"
+                        onClick={() => setInstallModalOpen(true)}
+                        className="w-full py-2 px-3 rounded-xl border border-teal-500/35 bg-teal-500/10 text-teal-800 dark:text-teal-200 hover:border-teal-500 text-xs font-medium flex items-center justify-center gap-1.5"
+                      >
+                        <Download className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />
+                        Install LocalDesk App
+                      </button>
+                    )}
+
                     <button
                       type="button"
                       onClick={() => void bridge.clearAllLocalData()}
@@ -1361,15 +1937,18 @@ export default function App() {
                   className="w-full py-2.5 px-4 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-medium flex items-center justify-center gap-2 transition-colors"
                 >
                   <LogOut className="w-3.5 h-3.5" />
-                  Disconnect
+                  Disconnect &amp; Scan QR
                 </button>
               ) : (
                 <button
                   type="button"
-                  onClick={() => setPreviewMirror(false)}
-                  className="w-full py-2 text-xs text-slate-500 hover:text-teal-600 dark:hover:text-teal-400"
+                  onClick={() => {
+                    setPreviewMirror(false);
+                    setQrScannerOpen(true);
+                  }}
+                  className="w-full py-2 text-xs text-teal-600 dark:text-teal-400 hover:underline font-medium"
                 >
-                  Back to QR &amp; Code
+                  Open QR Code Scanner
                 </button>
               )}
             </aside>
@@ -1401,6 +1980,8 @@ export default function App() {
             autoClipboardSync={autoClipboardSync}
             onToggleAutoClipboard={() => setAutoClipboardSync((v) => !v)}
             onSendClipboard={bridge.sendClipboard}
+            onSendClipboardImage={bridge.sendClipboardImage}
+            onSendOpenUrl={bridge.sendOpenUrl}
             onDeleteClipboardItem={bridge.deleteClipboardItem}
             onClearClipboard={bridge.clearClipboardHistory}
           />
@@ -1409,37 +1990,58 @@ export default function App() {
         {activeNav === 'calls' && (
           <CallsAlertsView
             activeCall={bridge.activeCall}
-            onTriggerSampleCall={() =>
-              bridge.triggerCallState({
-                callId: crypto.randomUUID(),
-                status: 'ringing',
-                callerName: 'Elena Vance',
-                callerNumber: '+1 (650) 555-0148',
-                direction: 'incoming',
-                muted: false,
-                speakerOn: true,
-                audioRoutedToLaptop: true,
-              })
-            }
             onCallAction={bridge.sendCallAction}
             notifications={bridge.notifications}
             onReplyNotification={bridge.replyNotification}
             onDismissNotification={bridge.dismissNotification}
             onClearNotifications={bridge.clearAllNotifications}
-            onTriggerSampleNotification={() =>
-              bridge.pushNotification({
-                app: 'Messages',
-                sender: 'Jordan Kim',
-                message: 'Sent the latest files — ready to review on your laptop?',
-                canReply: true,
-              })
-            }
             activeSharingNotice={bridge.activeSharingNotice}
             notificationPermission={bridge.notificationPermission}
             onRequestDeviceNotifications={bridge.requestDeviceNotifications}
           />
         )}
+        {activeNav === 'games' && (
+          <GamesArcade
+            isPaired={isPaired}
+            peerName={bridge.remotePeer?.deviceName}
+            remoteSelectedGame={bridge.remoteSelectedGame}
+            onSelectGame={bridge.sendGameSelect}
+            onSyncState={bridge.sendGameState}
+            subscribeGameInput={bridge.subscribeGameInput}
+          />
+        )}
       </main>
+
+      <nav
+        aria-label="Mobile Desktop Navigation"
+        className="md:hidden fixed bottom-0 inset-x-0 z-30 h-14 bg-white dark:bg-[#12191C] border-t border-slate-200 dark:border-slate-800 grid grid-cols-5"
+      >
+        {(
+          [
+            { id: 'mirror', label: 'Mirror' },
+            { id: 'games', label: 'Games' },
+            { id: 'files', label: 'Files' },
+            { id: 'clipboard', label: 'Clipboard' },
+            {
+              id: 'calls',
+              label: activeNotificationCount > 0 ? `Alerts (${activeNotificationCount})` : 'Alerts',
+            },
+          ] as { id: AppNavView; label: string }[]
+        ).map((item) => (
+          <button
+            key={item.id}
+            type="button"
+            onClick={() => setActiveNav(item.id)}
+            className={`text-xs font-medium whitespace-nowrap tabular-nums border-t-2 transition-colors ${
+              activeNav === item.id
+                ? 'border-teal-600 dark:border-teal-400 text-teal-600 dark:text-teal-400'
+                : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+            }`}
+          >
+            {item.label}
+          </button>
+        ))}
+      </nav>
 
       <InstallAppModal
         open={installModalOpen}
@@ -1460,6 +2062,47 @@ export default function App() {
         onConfirm={() => {
           setScamWarningOpen(false);
           void startConfirmedReverseCast();
+        }}
+      />
+
+      <QrScannerModal
+        open={qrScannerOpen}
+        title="Scan Phone QR Code"
+        subtitle="Scan your phone QR code to pair & mirror right away, or switch to show your laptop QR."
+        preferredFacing="user"
+        secondaryActionLabel="Show My Laptop Pairing QR Instead"
+        onSecondaryAction={() => setQrScannerOpen(false)}
+        onClose={() => setQrScannerOpen(false)}
+        onScan={async (payload) => {
+          setQrScannerOpen(false);
+          const trimmed = payload.trim();
+          if (trimmed.toUpperCase().startsWith('WIFI:')) {
+            setPreviewMirror(true);
+            setAdbPanelOpen(true);
+            await adb.qrPairAndMirror(trimmed);
+            return;
+          }
+          try {
+            const parsedUrl = new URL(trimmed);
+            const rawHash = parsedUrl.hash ? parsedUrl.hash.replace(/^#/, '') : '';
+            const hashParams = new URLSearchParams(rawHash.startsWith('/') ? rawHash.slice(1) : rawHash);
+            const code = (hashParams.get('code') || parsedUrl.searchParams.get('code') || '')
+              .trim()
+              .toUpperCase();
+            const token = (hashParams.get('token') || parsedUrl.searchParams.get('token') || '').trim();
+            if (token) {
+              setSessionToken(token);
+            }
+            if (code) {
+              setRoomCode(code);
+              return;
+            }
+          } catch {
+            // Not a URL; check plain code
+          }
+          if (/^[A-Z0-9-]{4,16}$/i.test(trimmed)) {
+            setRoomCode(trimmed.toUpperCase());
+          }
         }}
       />
     </div>

@@ -1,0 +1,78 @@
+name: Build & Release LocalDesk
+
+on:
+  push:
+    branches: [ main, master ]
+    tags: [ 'v*' ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - name: Install dependencies
+        run: npm ci
+      - name: Type-check
+        run: npm run lint
+      - name: Build web app
+        run: npm run build
+
+  build-android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.9
+      - name: Build LocalDesk Android APK
+        working-directory: android-localdesk
+        run: gradle assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LocalDesk-Android-APK
+          path: android-localdesk/app/build/outputs/apk/debug/app-debug.apk
+
+  build-rust-server:
+    strategy:
+      matrix:
+        os: [ ubuntu-latest, windows-latest, macos-latest ]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build LocalDesk Native Server
+        working-directory: rust-localdesk
+        run: cargo build --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LocalDesk-Server-${{ matrix.os }}
+          path: |
+            rust-localdesk/target/release/localdesk
+            rust-localdesk/target/release/localdesk.exe
+
+  publish-release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [ build-web, build-android, build-rust-server ]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            artifacts/**/*

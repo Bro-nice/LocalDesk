@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   arrayBufferToBase64,
   base64ToUint8Array,
+  computeRoomAuthProof,
   computeSessionFingerprint,
   deriveSharedAesKey,
   decryptBinaryFileFrame,
@@ -34,7 +35,7 @@ import {
   saveFileRecord,
   saveNotificationRecord,
 } from './offlineDb';
-import { playSubtleChime } from './audio';
+import { playFindDeviceRing, playSubtleChime } from './audio';
 import {
   clearDeviceNotificationByTag,
   DeviceNotificationPermission,
@@ -44,6 +45,10 @@ import {
 } from './deviceNotifications';
 import {
   ActiveCall,
+  ArcadeGameId,
+  ArcadeGameInput,
+  ArcadeInputAction,
+  ArcadeStateSnapshot,
   BridgeEvent,
   ChatMessage,
   ClipboardItem,
@@ -60,11 +65,16 @@ import {
   SavedDevice,
   SessionPermissions,
   VideoQualityPreset,
+  WhiteboardStroke,
 } from '../types/bridge';
+
+const MAX_FILE_BYTES = 512 * 1024 * 1024;
+const MAX_TOTAL_CHUNKS = 32768;
 
 interface UseBridgeClientOptions {
   role: DeviceRole;
   roomCode: string;
+  sessionToken?: string;
   deviceName: string;
   platform: PeerMetadata['platform'];
   unattendedPasswordHash?: string;
@@ -81,12 +91,49 @@ interface IncomingFileBuffer {
   startedAt: number;
 }
 
-const RTC_CONFIG: RTCConfiguration = {
-  iceServers: [
+export interface TurnRelayConfig {
+  urls: string;
+  username?: string;
+  credential?: string;
+}
+
+export function loadTurnRelayConfig(): TurnRelayConfig | null {
+  if (typeof localStorage === 'undefined') return null;
+  try {
+    const raw = localStorage.getItem('localdesk_turn_config');
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as TurnRelayConfig;
+    if (parsed?.urls?.trim()) return parsed;
+  } catch {
+    // Ignore malformed config
+  }
+  return null;
+}
+
+export function saveTurnRelayConfig(config: TurnRelayConfig | null): void {
+  if (typeof localStorage === 'undefined') return;
+  if (!config || !config.urls.trim()) {
+    localStorage.removeItem('localdesk_turn_config');
+  } else {
+    localStorage.setItem('localdesk_turn_config', JSON.stringify(config));
+  }
+}
+
+function getRtcConfig(): RTCConfiguration {
+  const iceServers: RTCIceServer[] = [
     { urls: 'stun:stun.l.google.com:19302' },
     { urls: 'stun:stun1.l.google.com:19302' },
-  ],
-};
+  ];
+  const turn = loadTurnRelayConfig();
+  if (turn) {
+    iceServers.push({
+      urls: turn.urls.trim(),
+      ...(turn.username?.trim() ? { username: turn.username.trim() } : {}),
+      ...(turn.credential?.trim() ? { credential: turn.credential.trim() } : {}),
+    });
+  }
+  return { iceServers };
+}
 
 const DEFAULT_PERMISSIONS: SessionPermissions = {
   allowControl: true,
@@ -99,6 +146,7 @@ const DEFAULT_PERMISSIONS: SessionPermissions = {
 export function useBridgeClient({
   role,
   roomCode,
+  sessionToken = '',
   deviceName,
   platform,
   unattendedPasswordHash,
@@ -114,6 +162,8 @@ export function useBridgeClient({
   const [remotePeer, setRemotePeer] = useState<PeerMetadata | null>(null);
   const [fingerprint, setFingerprint] = useState<string | null>(null);
   const [remoteStream, setRemoteStream] = useState<MediaStream | null>(null);
+  const [remoteFallbackFrameUrl, setRemoteFallbackFrameUrl] = useState<string | null>(null);
+  const [wsMediaRelayActive, setWsMediaRelayActive] = useState<boolean>(false);
   const [localStream, setLocalStream] = useState<MediaStream | null>(null);
   const [localStreamSource, setLocalStreamSource] = useState<'none' | 'screen' | 'camera' | 'laptop' | 'audio'>('none');
   const [remoteStreamSource, setRemoteStreamSource] = useState<'none' | 'screen' | 'camera' | 'laptop' | 'audio'>('none');
@@ -132,6 +182,13 @@ export function useBridgeClient({
   const [privacyCurtain, setPrivacyCurtain] = useState<boolean>(false);
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
   const [laserPoints, setLaserPoints] = useState<LaserPoint[]>([]);
+  const [whiteboardStrokes, setWhiteboardStrokes] = useState<WhiteboardStroke[]>([]);
+  const [remoteGameState, setRemoteGameState] = useState<ArcadeStateSnapshot | null>(null);
+  const [remoteSelectedGame, setRemoteSelectedGame] = useState<ArcadeGameId | null>(null);
+  const gameInputListenersRef = useRef<Set<(input: ArcadeGameInput) => void>>(new Set());
+  const gameSeqRef = useRef<number>(0);
+  const [ringingAlert, setRingingAlert] = useState<{ fromDevice: string; startedAt: number } | null>(null);
+  const [pendingOpenUrl, setPendingOpenUrl] = useState<{ url: string; fromDevice: string } | null>(null);
   const [videoQuality, setVideoQualityState] = useState<VideoQualityPreset>('auto');
   const [connectionStats, setConnectionStats] = useState<ConnectionStats | null>(null);
   const [audioSharing, setAudioSharing] = useState<boolean>(false);
@@ -176,8 +233,15 @@ export function useBridgeClient({
   const onRemoteEventRef = useRef(onRemoteEvent);
   const reconnectAttemptRef = useRef(0);
   const reconnectTimerRef = useRef<number | null>(null);
+  const fallbackTimerRef = useRef<number | null>(null);
+  const fallbackLoopRef = useRef<number | null>(null);
+  const fallbackVideoRef = useRef<HTMLVideoElement | null>(null);
+  const fallbackCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const prevBytesStatRef = useRef<{ bytes: number; ts: number } | null>(null);
   const msgQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const sessionTokenRef = useRef<string>(sessionToken);
+  const roomCodeRef = useRef<string>(roomCode);
+  const outboundSeqRef = useRef<number>(1);
 
   onRemoteEventRef.current = onRemoteEvent;
   networkProfileRef.current = networkProfile;
@@ -187,6 +251,8 @@ export function useBridgeClient({
   unattendedHashRef.current = unattendedPasswordHash;
   requireApprovalRef.current = requireApproval;
   connectPasswordHashRef.current = connectPasswordHash;
+  sessionTokenRef.current = sessionToken;
+  roomCodeRef.current = roomCode;
 
   // Load persisted offline-first data on mount
   useEffect(() => {
@@ -288,7 +354,11 @@ export function useBridgeClient({
               reason,
               permissions: perms,
             };
-            const env = await encryptJsonPayload(aesKey, reply);
+            const seq = outboundSeqRef.current++;
+            const env = await encryptJsonPayload(aesKey, reply, {
+              roomCode: roomCodeRef.current,
+              seq,
+            });
             if (dcRef.current?.readyState === 'open') {
               dcRef.current.send(JSON.stringify({ type: 'e2ee:envelope', envelope: env }));
             } else if (wsRef.current?.readyState === WebSocket.OPEN) {
@@ -319,7 +389,7 @@ export function useBridgeClient({
             });
             void showDeviceNotification('Remote Access Request', {
               body: `${event.deviceName} (${event.platform}) wants to connect to your device.`,
-              tag: 'airdesk-auth',
+              tag: 'localdesk-auth',
               requireInteraction: true,
             });
           }
@@ -348,10 +418,76 @@ export function useBridgeClient({
           break;
         }
 
+        case 'privacy:purge_ack': {
+          if (event.targetType === 'file' && event.targetId) {
+            deletedTransferIdsRef.current.add(event.targetId);
+            pendingFilesRef.current.delete(event.targetId);
+            const active = incomingFilesRef.current.get(event.targetId);
+            if (active) {
+              for (const c of active.chunks) {
+                if (c) c.fill(0);
+              }
+              incomingFilesRef.current.delete(event.targetId);
+            }
+            setFileTransfers((prev) => {
+              for (const f of prev) {
+                if (f.transferId === event.targetId && f.blobUrl) URL.revokeObjectURL(f.blobUrl);
+              }
+              return prev.filter((f) => f.transferId !== event.targetId);
+            });
+            await deleteFileRecord(event.targetId);
+            await deleteQueuedPacketsMatching(
+              (p) =>
+                (p.event.kind === 'file:meta' ||
+                  p.event.kind === 'file:chunk' ||
+                  p.event.kind === 'file:complete') &&
+                p.event.transferId === event.targetId
+            );
+          } else if (event.targetType === 'clipboard' && event.targetId) {
+            deletedClipboardIdsRef.current.add(event.targetId);
+            setClipboardHistory((prev) => prev.filter((c) => c.id !== event.targetId));
+            await deleteClipboardRecord(event.targetId);
+            await deleteQueuedPacketsMatching(
+              (p) =>
+                (p.event.kind === 'clipboard:sync' || p.event.kind === 'clipboard:image') &&
+                p.event.id === event.targetId
+            );
+          } else if (event.targetType === 'all') {
+            for (const buf of incomingFilesRef.current.values()) {
+              for (const c of buf.chunks) {
+                if (c) c.fill(0);
+              }
+            }
+            pendingFilesRef.current.clear();
+            incomingFilesRef.current.clear();
+            setFileTransfers((prev) => {
+              for (const f of prev) {
+                deletedTransferIdsRef.current.add(f.transferId);
+                if (f.blobUrl) URL.revokeObjectURL(f.blobUrl);
+              }
+              return [];
+            });
+            setClipboardHistory((prev) => {
+              for (const c of prev) deletedClipboardIdsRef.current.add(c.id);
+              return [];
+            });
+            await Promise.all([clearFilesVault(), clearClipboardHistoryStore()]);
+          }
+          break;
+        }
+
         case 'stream:state': {
           setRemoteStreamSource(event.active ? event.source : 'none');
           if (!event.active && event.source !== 'audio') {
             setRemoteStream(null);
+            setRemoteFallbackFrameUrl(null);
+          }
+          break;
+        }
+
+        case 'stream:frame': {
+          if (event.dataBase64) {
+            setRemoteFallbackFrameUrl(`data:image/jpeg;base64,${event.dataBase64}`);
           }
           break;
         }
@@ -390,6 +526,74 @@ export function useBridgeClient({
           break;
         }
 
+        case 'whiteboard:stroke': {
+          setWhiteboardStrokes((prev) => {
+            if (prev.some((s) => s.id === event.stroke.id)) return prev;
+            return [...prev.slice(-120), event.stroke];
+          });
+          break;
+        }
+
+        case 'whiteboard:clear': {
+          setWhiteboardStrokes([]);
+          break;
+        }
+
+        case 'game:select': {
+          setRemoteSelectedGame(event.gameId);
+          break;
+        }
+
+        case 'game:input': {
+          const payload: ArcadeGameInput = {
+            gameId: event.gameId,
+            action: event.action,
+            value: event.value,
+            seq: event.seq,
+          };
+          for (const listener of gameInputListenersRef.current) {
+            listener(payload);
+          }
+          break;
+        }
+
+        case 'game:state': {
+          setRemoteGameState(event.state);
+          break;
+        }
+
+        case 'device:ring': {
+          if (event.active) {
+            setRingingAlert({ fromDevice: event.sourceDevice, startedAt: Date.now() });
+            playFindDeviceRing();
+            void showDeviceNotification(`Locate Device · ${event.sourceDevice}`, {
+              body: `${event.sourceDevice} triggered Find My Device.`,
+              tag: 'localdesk-ring',
+              requireInteraction: true,
+            });
+          } else {
+            setRingingAlert(null);
+            void clearDeviceNotificationByTag('localdesk-ring');
+          }
+          break;
+        }
+
+        case 'device:open_url': {
+          try {
+            const parsed = new URL(event.url);
+            if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+              setPendingOpenUrl({
+                url: parsed.toString(),
+                fromDevice: event.sourceDevice,
+              });
+              playSubtleChime('transfer');
+            }
+          } catch {
+            // Ignore malformed URLs
+          }
+          break;
+        }
+
         case 'quality:set': {
           setVideoQualityState(event.quality);
           break;
@@ -411,6 +615,29 @@ export function useBridgeClient({
             return [item, ...prev].slice(0, 40);
           });
           await saveClipboardItem(item);
+          break;
+        }
+
+        case 'clipboard:image': {
+          if (!permissionsRef.current.allowClipboard) return;
+          if (deletedClipboardIdsRef.current.has(event.id)) return;
+          if (!event.imageDataUrl.startsWith('data:image/')) return;
+          const item: ClipboardItem = {
+            id: event.id,
+            text: event.caption || 'Shared Image',
+            imageDataUrl: event.imageDataUrl,
+            mimeType: event.mimeType,
+            sourceDevice: event.sourceDevice,
+            direction: 'inbound',
+            timestamp: event.timestamp,
+            encrypted: true,
+          };
+          setClipboardHistory((prev) => {
+            if (prev.some((c) => c.id === item.id)) return prev;
+            return [item, ...prev].slice(0, 40);
+          });
+          await saveClipboardItem(item);
+          playSubtleChime('transfer');
           break;
         }
 
@@ -460,13 +687,13 @@ export function useBridgeClient({
         case 'call:state': {
           if (event.status === 'ended') {
             setActiveCall(null);
-            void clearDeviceNotificationByTag('airdesk-call');
+            void clearDeviceNotificationByTag('localdesk-call');
           } else {
             if (event.status === 'ringing') {
               playSubtleChime('ring');
               void showDeviceNotification(`Incoming Call · ${event.callerName}`, {
                 body: event.callerNumber,
-                tag: 'airdesk-call',
+                tag: 'localdesk-call',
                 requireInteraction: true,
               });
             }
@@ -514,6 +741,14 @@ export function useBridgeClient({
         case 'file:meta': {
           if (!permissionsRef.current.allowFileTransfer) return;
           if (deletedTransferIdsRef.current.has(event.transferId)) return;
+          if (
+            event.size < 0 ||
+            event.size > MAX_FILE_BYTES ||
+            event.totalChunks <= 0 ||
+            event.totalChunks > MAX_TOTAL_CHUNKS
+          ) {
+            return;
+          }
           incomingFilesRef.current.set(event.transferId, {
             meta: event,
             chunks: new Array(event.totalChunks),
@@ -543,6 +778,7 @@ export function useBridgeClient({
           if (deletedTransferIdsRef.current.has(event.transferId)) return;
           const buf = incomingFilesRef.current.get(event.transferId);
           if (!buf) return;
+          if (event.index < 0 || event.index >= buf.meta.totalChunks) return;
           if (!buf.chunks[event.index]) {
             buf.chunks[event.index] = base64ToUint8Array(event.dataBase64);
             buf.receivedCount += 1;
@@ -687,7 +923,11 @@ export function useBridgeClient({
         return false;
       }
 
-      const envelope = await encryptJsonPayload(aesKey, event);
+      const seq = outboundSeqRef.current++;
+      const envelope = await encryptJsonPayload(aesKey, event, {
+        roomCode: roomCodeRef.current,
+        seq,
+      });
       const sent = await transmitRawEnvelope(envelope);
       if (!sent && queueIfOffline) {
         await enqueueOfflinePacket({
@@ -855,7 +1095,11 @@ export function useBridgeClient({
     const queued = await getQueuedPackets();
     for (const pkt of queued) {
       if (isOfflineMode() || !aesKeyRef.current) break;
-      const envelope = await encryptJsonPayload(aesKeyRef.current, pkt.event);
+      const seq = outboundSeqRef.current++;
+      const envelope = await encryptJsonPayload(aesKeyRef.current, pkt.event, {
+        roomCode: roomCodeRef.current,
+        seq,
+      });
       const sent = await transmitRawEnvelope(envelope);
       if (sent) {
         await removeQueuedPacket(pkt.id);
@@ -905,7 +1149,7 @@ export function useBridgeClient({
           : 'Direct connection closed cleanly.';
       void showDeviceNotification(title, {
         body,
-        tag: 'airdesk-connection',
+        tag: 'localdesk-connection',
       });
     },
     []
@@ -968,21 +1212,99 @@ export function useBridgeClient({
     if (activeSharingMessage) {
       void showDeviceNotification('LocalDesk · Sharing Data', {
         body: activeSharingMessage,
-        tag: 'airdesk-sharing-live',
+        tag: 'localdesk-sharing-live',
         requireInteraction: true,
         silent: true,
       });
     } else {
-      void clearDeviceNotificationByTag('airdesk-sharing-live');
+      void clearDeviceNotificationByTag('localdesk-sharing-live');
     }
   }, [activeSharingMessage]);
+
+  const stopWsMediaFallback = useCallback(() => {
+    if (fallbackTimerRef.current) {
+      window.clearTimeout(fallbackTimerRef.current);
+      fallbackTimerRef.current = null;
+    }
+    if (fallbackLoopRef.current) {
+      window.clearInterval(fallbackLoopRef.current);
+      fallbackLoopRef.current = null;
+    }
+    if (fallbackVideoRef.current) {
+      try {
+        fallbackVideoRef.current.pause();
+        fallbackVideoRef.current.srcObject = null;
+      } catch {
+        // Ignore cleanup errors
+      }
+    }
+    setWsMediaRelayActive(false);
+  }, []);
+
+  const startWsMediaFallback = useCallback(
+    (stream: MediaStream) => {
+      if (strictP2PRef.current || fallbackLoopRef.current || !localStreamRef.current) return;
+      if (!fallbackVideoRef.current) {
+        const v = document.createElement('video');
+        v.muted = true;
+        v.playsInline = true;
+        fallbackVideoRef.current = v;
+      }
+      if (!fallbackCanvasRef.current) {
+        fallbackCanvasRef.current = document.createElement('canvas');
+      }
+      const vid = fallbackVideoRef.current;
+      vid.srcObject = stream;
+      vid.play().catch(() => {});
+
+      setWsMediaRelayActive(true);
+      fallbackLoopRef.current = window.setInterval(() => {
+        if (!localStreamRef.current || !aesKeyRef.current) {
+          stopWsMediaFallback();
+          return;
+        }
+        if (
+          pcRef.current &&
+          (pcRef.current.iceConnectionState === 'connected' ||
+            pcRef.current.iceConnectionState === 'completed')
+        ) {
+          stopWsMediaFallback();
+          return;
+        }
+        if (vid.videoWidth <= 0 || vid.videoHeight <= 0) return;
+        const targetW = Math.min(480, vid.videoWidth);
+        const targetH = Math.max(160, Math.round((vid.videoHeight / vid.videoWidth) * targetW));
+        const canvas = fallbackCanvasRef.current!;
+        if (canvas.width !== targetW || canvas.height !== targetH) {
+          canvas.width = targetW;
+          canvas.height = targetH;
+        }
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return;
+        ctx.drawImage(vid, 0, 0, targetW, targetH);
+        const dataUrl = canvas.toDataURL('image/jpeg', 0.55);
+        const comma = dataUrl.indexOf(',');
+        if (comma === -1) return;
+        void sendEvent(
+          {
+            kind: 'stream:frame',
+            dataBase64: dataUrl.slice(comma + 1),
+            width: targetW,
+            height: targetH,
+          },
+          { queueIfOffline: false }
+        );
+      }, 180);
+    },
+    [sendEvent, stopWsMediaFallback]
+  );
 
   const setupPeerConnection = useCallback(
     (createOffer: boolean, targetPeerId: string) => {
       if (pcRef.current) {
         pcRef.current.close();
       }
-      const pc = new RTCPeerConnection(RTC_CONFIG);
+      const pc = new RTCPeerConnection(getRtcConfig());
       pcRef.current = pc;
 
       if (localStreamRef.current) {
@@ -993,6 +1315,7 @@ export function useBridgeClient({
         const inbound = ev.streams?.[0] ?? new MediaStream([ev.track]);
         const publish = () => {
           setRemoteStream(new MediaStream(inbound.getTracks()));
+          setRemoteFallbackFrameUrl(null);
         };
         if (ev.track.readyState === 'live' && !ev.track.muted) {
           publish();
@@ -1002,6 +1325,44 @@ export function useBridgeClient({
           const remaining = inbound.getTracks().filter((t) => t.readyState === 'live');
           setRemoteStream(remaining.length > 0 ? new MediaStream(remaining) : null);
         };
+      };
+
+      pc.oniceconnectionstatechange = () => {
+        const st = pc.iceConnectionState;
+        if (st === 'connected' || st === 'completed') {
+          stopWsMediaFallback();
+          if (dcRef.current?.readyState === 'open') {
+            setTransportMode('webrtc-p2p');
+          }
+        } else if (st === 'failed' || st === 'disconnected') {
+          setTransportMode('ws-relay');
+          if (st === 'failed') {
+            try {
+              if (pc.signalingState !== 'closed' && typeof pc.restartIce === 'function') {
+                pc.restartIce();
+              }
+            } catch {
+              // Ignore restartIce failure
+            }
+            if (localStreamRef.current && localStreamRef.current.getVideoTracks().length > 0) {
+              startWsMediaFallback(localStreamRef.current);
+            }
+          } else {
+            window.setTimeout(() => {
+              if (pcRef.current !== pc || pc.iceConnectionState !== 'disconnected') return;
+              try {
+                if (pc.signalingState !== 'closed' && typeof pc.restartIce === 'function') {
+                  pc.restartIce();
+                }
+              } catch {
+                // Ignore restartIce failure
+              }
+              if (localStreamRef.current && localStreamRef.current.getVideoTracks().length > 0) {
+                startWsMediaFallback(localStreamRef.current);
+              }
+            }, 2500);
+          }
+        }
       };
 
       pc.onicecandidate = (ev) => {
@@ -1037,7 +1398,7 @@ export function useBridgeClient({
                 );
                 if (deletedTransferIdsRef.current.has(transferId)) return;
                 const buf = incomingFilesRef.current.get(transferId);
-                if (!buf) return;
+                if (!buf || index < 0 || index >= buf.meta.totalChunks) return;
                 if (!buf.chunks[index]) {
                   buf.chunks[index] = chunk;
                   buf.receivedCount += 1;
@@ -1074,7 +1435,8 @@ export function useBridgeClient({
                 if (parsed.type === 'e2ee:envelope' && parsed.envelope && aesKeyRef.current) {
                   const decrypted = await decryptJsonPayload<BridgeEvent>(
                     aesKeyRef.current,
-                    parsed.envelope
+                    parsed.envelope,
+                    roomCodeRef.current
                   );
                   await handleDecryptedEvent(decrypted);
                 }
@@ -1085,7 +1447,7 @@ export function useBridgeClient({
       };
 
       if (createOffer) {
-        const dc = pc.createDataChannel('airdesk-data', { ordered: true });
+        const dc = pc.createDataChannel('localdesk-data', { ordered: true });
         wireDataChannel(dc);
         pc.createOffer()
           .then((offer) => pc.setLocalDescription(offer).then(() => offer))
@@ -1107,7 +1469,7 @@ export function useBridgeClient({
 
       return pc;
     },
-    [flushOfflineQueue, handleDecryptedEvent]
+    [flushOfflineQueue, handleDecryptedEvent, startWsMediaFallback, stopWsMediaFallback]
   );
 
   // Main WebSocket connection + exponential backoff reconnect loop
@@ -1121,6 +1483,18 @@ export function useBridgeClient({
         setStage('disconnected');
         return;
       }
+      if (
+        wsRef.current &&
+        (wsRef.current.readyState === WebSocket.OPEN ||
+          wsRef.current.readyState === WebSocket.CONNECTING)
+      ) {
+        return;
+      }
+
+      if (reconnectTimerRef.current) {
+        window.clearTimeout(reconnectTimerRef.current);
+        reconnectTimerRef.current = null;
+      }
 
       setStage(reconnectAttemptRef.current > 0 ? 'reconnecting' : 'connecting');
 
@@ -1132,18 +1506,21 @@ export function useBridgeClient({
       const ws = new WebSocket(`${proto}//${window.location.host}/ws`);
       wsRef.current = ws;
 
-      ws.onopen = () => {
+      ws.onopen = async () => {
         if (disposed) {
           ws.close();
           return;
         }
         reconnectAttemptRef.current = 0;
         setStage('waiting-peer');
+        const authProof = await computeRoomAuthProof(roomCode, sessionTokenRef.current || '');
+        if (disposed || ws.readyState !== WebSocket.OPEN) return;
 
         ws.send(
           JSON.stringify({
             type: 'room:join',
             roomCode,
+            authProof,
             meta: {
               peerId: peerIdRef.current,
               role,
@@ -1160,8 +1537,8 @@ export function useBridgeClient({
           const msg = JSON.parse(event.data) as Record<string, unknown>;
           const type = msg.type as string;
 
-          if (type === 'room:full') {
-            setRoomError(String(msg.message || 'Pairing room already has 2 connected devices.'));
+          if (type === 'room:full' || type === 'room:unauthorized' || type === 'room:rate_limited') {
+            setRoomError(String(msg.message || 'Unable to join room. Verify your pairing passkey.'));
             setStage('disconnected');
             return;
           }
@@ -1194,7 +1571,10 @@ export function useBridgeClient({
               setStage('handshaking');
               const derived = await deriveSharedAesKey(
                 keyPairRef.current.privateKey,
-                other.publicKeyJwk
+                other.publicKeyJwk,
+                roomCode,
+                peerIdRef.current,
+                other.peerId
               );
               aesKeyRef.current = derived;
               const fp = await computeSessionFingerprint(
@@ -1221,12 +1601,17 @@ export function useBridgeClient({
                 if (role === 'desktop') {
                   setupPeerConnection(true, other.peerId);
                   setAuthStatus('pending');
-                  const authEnv = await encryptJsonPayload(derived, {
-                    kind: 'session:auth_request',
-                    passwordHash: connectPasswordHashRef.current,
-                    deviceName,
-                    platform,
-                  } satisfies BridgeEvent);
+                  const seq = outboundSeqRef.current++;
+                  const authEnv = await encryptJsonPayload(
+                    derived,
+                    {
+                      kind: 'session:auth_request',
+                      passwordHash: connectPasswordHashRef.current,
+                      deviceName,
+                      platform,
+                    } satisfies BridgeEvent,
+                    { roomCode, seq }
+                  );
                   ws.send(
                     JSON.stringify({
                       type: 'e2ee:envelope',
@@ -1308,7 +1693,8 @@ export function useBridgeClient({
                 if (!aesKeyRef.current) return;
                 const decrypted = await decryptJsonPayload<BridgeEvent>(
                   aesKeyRef.current,
-                  envelope
+                  envelope,
+                  roomCode
                 );
                 await handleDecryptedEvent(decrypted);
               })
@@ -1320,6 +1706,9 @@ export function useBridgeClient({
       };
 
       ws.onclose = () => {
+        if (wsRef.current === ws) {
+          wsRef.current = null;
+        }
         if (disposed || manualDisconnectedRef.current) return;
         setTransportMode('ws-relay');
         if (networkProfileRef.current === 'offline') {
@@ -1329,11 +1718,41 @@ export function useBridgeClient({
         setStage('reconnecting');
         const delay = Math.min(8000, 500 * Math.pow(2, reconnectAttemptRef.current));
         reconnectAttemptRef.current += 1;
+        if (reconnectTimerRef.current) window.clearTimeout(reconnectTimerRef.current);
         reconnectTimerRef.current = window.setTimeout(connect, delay);
       };
     };
 
     connect();
+
+    const triggerFastReconnect = () => {
+      if (disposed || manualDisconnectedRef.current || networkProfileRef.current === 'offline') {
+        return;
+      }
+      if (wsRef.current?.readyState === WebSocket.OPEN) {
+        try {
+          wsRef.current.send(JSON.stringify({ type: 'ping', clientTime: Date.now() }));
+        } catch {
+          // Will reconnect on close
+        }
+        return;
+      }
+      reconnectAttemptRef.current = 0;
+      if (reconnectTimerRef.current) {
+        window.clearTimeout(reconnectTimerRef.current);
+        reconnectTimerRef.current = null;
+      }
+      void connect();
+    };
+
+    const handleVisibilityChange = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        triggerFastReconnect();
+      }
+    };
+
+    window.addEventListener('online', triggerFastReconnect);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
 
     const pingInterval = window.setInterval(() => {
       if (
@@ -1347,12 +1766,22 @@ export function useBridgeClient({
 
     return () => {
       disposed = true;
+      window.removeEventListener('online', triggerFastReconnect);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
       window.clearInterval(pingInterval);
       if (reconnectTimerRef.current) window.clearTimeout(reconnectTimerRef.current);
+      stopWsMediaFallback();
+      if (audioTrackRef.current) {
+        audioTrackRef.current.stop();
+        audioTrackRef.current = null;
+        setAudioSharing(false);
+      }
       wsRef.current?.close();
+      wsRef.current = null;
       pcRef.current?.close();
+      pcRef.current = null;
     };
-  }, [roomCode, role, deviceName, platform, connectNonce, flushOfflineQueue, handleDecryptedEvent, setupPeerConnection]);
+  }, [roomCode, role, deviceName, platform, connectNonce, flushOfflineQueue, handleDecryptedEvent, setupPeerConnection, stopWsMediaFallback]);
 
   // Handle network profile toggling to/from offline
   const changeNetworkProfile = useCallback(
@@ -1394,6 +1823,36 @@ export function useBridgeClient({
         kind: 'clipboard:sync',
         id,
         text: trimmed,
+        sourceDevice: deviceName,
+        timestamp,
+      });
+    },
+    [deviceName, sendEvent]
+  );
+
+  const sendClipboardImage = useCallback(
+    async (dataUrl: string, mimeType = 'image/png', caption?: string) => {
+      if (!dataUrl.startsWith('data:image/')) return;
+      const id = crypto.randomUUID();
+      const timestamp = Date.now();
+      const item: ClipboardItem = {
+        id,
+        text: caption || 'Shared Image',
+        imageDataUrl: dataUrl,
+        mimeType,
+        sourceDevice: deviceName,
+        direction: 'outbound',
+        timestamp,
+        encrypted: true,
+      };
+      setClipboardHistory((prev) => [item, ...prev].slice(0, 40));
+      await saveClipboardItem(item);
+      await sendEvent({
+        kind: 'clipboard:image',
+        id,
+        imageDataUrl: dataUrl,
+        mimeType,
+        caption,
         sourceDevice: deviceName,
         timestamp,
       });
@@ -1452,7 +1911,13 @@ export function useBridgeClient({
   const removeFileFromVault = useCallback(async (transferId: string) => {
     deletedTransferIdsRef.current.add(transferId);
     pendingFilesRef.current.delete(transferId);
-    incomingFilesRef.current.delete(transferId);
+    const active = incomingFilesRef.current.get(transferId);
+    if (active) {
+      for (const c of active.chunks) {
+        if (c) c.fill(0);
+      }
+      incomingFilesRef.current.delete(transferId);
+    }
     setFileTransfers((prev) => {
       for (const f of prev) {
         if (f.transferId === transferId && f.blobUrl) {
@@ -1469,16 +1934,20 @@ export function useBridgeClient({
           p.event.kind === 'file:complete') &&
         p.event.transferId === transferId
     );
+    void sendEvent({ kind: 'privacy:purge_ack', targetType: 'file', targetId: transferId }, { queueIfOffline: false });
     const q = await getQueuedPackets();
     setQueuedCount(q.length + pendingFilesRef.current.size);
-  }, []);
+  }, [sendEvent]);
 
   const clearAllFiles = useCallback(async () => {
     for (const id of pendingFilesRef.current.keys()) {
       deletedTransferIdsRef.current.add(id);
     }
-    for (const id of incomingFilesRef.current.keys()) {
+    for (const [id, buf] of incomingFilesRef.current.entries()) {
       deletedTransferIdsRef.current.add(id);
+      for (const c of buf.chunks) {
+        if (c) c.fill(0);
+      }
     }
     pendingFilesRef.current.clear();
     incomingFilesRef.current.clear();
@@ -1498,20 +1967,24 @@ export function useBridgeClient({
         p.event.kind === 'file:chunk' ||
         p.event.kind === 'file:complete'
     );
+    void sendEvent({ kind: 'privacy:purge_ack', targetType: 'all' }, { queueIfOffline: false });
     const q = await getQueuedPackets();
     setQueuedCount(q.length);
-  }, []);
+  }, [sendEvent]);
 
   const deleteClipboardItem = useCallback(async (id: string) => {
     deletedClipboardIdsRef.current.add(id);
     setClipboardHistory((prev) => prev.filter((c) => c.id !== id));
     await deleteClipboardRecord(id);
     await deleteQueuedPacketsMatching(
-      (p) => p.event.kind === 'clipboard:sync' && p.event.id === id
+      (p) =>
+        (p.event.kind === 'clipboard:sync' || p.event.kind === 'clipboard:image') &&
+        p.event.id === id
     );
+    void sendEvent({ kind: 'privacy:purge_ack', targetType: 'clipboard', targetId: id }, { queueIfOffline: false });
     const q = await getQueuedPackets();
     setQueuedCount(q.length + pendingFilesRef.current.size);
-  }, []);
+  }, [sendEvent]);
 
   const clearClipboardHistory = useCallback(async () => {
     setClipboardHistory((prev) => {
@@ -1521,16 +1994,21 @@ export function useBridgeClient({
       return [];
     });
     await clearClipboardHistoryStore();
-    await deleteQueuedPacketsMatching((p) => p.event.kind === 'clipboard:sync');
+    await deleteQueuedPacketsMatching(
+      (p) => p.event.kind === 'clipboard:sync' || p.event.kind === 'clipboard:image'
+    );
+    void sendEvent({ kind: 'privacy:purge_ack', targetType: 'all' }, { queueIfOffline: false });
     const q = await getQueuedPackets();
     setQueuedCount(q.length + pendingFilesRef.current.size);
-  }, []);
+  }, [sendEvent]);
 
   const attachMediaStream = useCallback(
     async (
       stream: MediaStream | null,
       source: 'screen' | 'camera' | 'laptop' | 'audio' | 'none' = stream ? 'screen' : 'none'
     ) => {
+      stopWsMediaFallback();
+
       localStreamRef.current = stream;
       setLocalStream(stream);
       setLocalStreamSource(stream ? source : 'none');
@@ -1573,9 +2051,20 @@ export function useBridgeClient({
             offer,
           })
         );
+
+        // Automatic encrypted WebSocket fallback if ICE fails/stalls >4.5s (strict 5G / firewall)
+        if (stream && videoTrack && !strictP2PRef.current) {
+          fallbackTimerRef.current = window.setTimeout(() => {
+            const curPc = pcRef.current;
+            if (!curPc || !localStreamRef.current) return;
+            const ice = curPc.iceConnectionState;
+            if (ice === 'connected' || ice === 'completed') return;
+            startWsMediaFallback(stream);
+          }, 4500);
+        }
       }
     },
-    [sendEvent]
+    [sendEvent, startWsMediaFallback, stopWsMediaFallback]
   );
 
   const triggerCallState = useCallback(
@@ -1793,6 +2282,101 @@ export function useBridgeClient({
     [sendEvent]
   );
 
+  const sendWhiteboardStroke = useCallback(
+    async (stroke: WhiteboardStroke) => {
+      setWhiteboardStrokes((prev) => {
+        if (prev.some((s) => s.id === stroke.id)) return prev;
+        return [...prev.slice(-120), stroke];
+      });
+      await sendEvent({ kind: 'whiteboard:stroke', stroke }, { queueIfOffline: false });
+    },
+    [sendEvent]
+  );
+
+  const clearWhiteboard = useCallback(async () => {
+    setWhiteboardStrokes([]);
+    await sendEvent({ kind: 'whiteboard:clear' }, { queueIfOffline: false });
+  }, [sendEvent]);
+
+  const sendGameSelect = useCallback(
+    async (gameId: ArcadeGameId) => {
+      setRemoteSelectedGame(gameId);
+      await sendEvent({ kind: 'game:select', gameId }, { queueIfOffline: false });
+    },
+    [sendEvent]
+  );
+
+  const sendGameInput = useCallback(
+    async (gameId: ArcadeGameId, action: ArcadeInputAction, value?: number) => {
+      gameSeqRef.current += 1;
+      await sendEvent(
+        { kind: 'game:input', gameId, action, value, seq: gameSeqRef.current },
+        { queueIfOffline: false }
+      );
+    },
+    [sendEvent]
+  );
+
+  const sendGameState = useCallback(
+    async (state: ArcadeStateSnapshot) => {
+      setRemoteGameState(state);
+      await sendEvent({ kind: 'game:state', state }, { queueIfOffline: false });
+    },
+    [sendEvent]
+  );
+
+  const subscribeGameInput = useCallback((listener: (input: ArcadeGameInput) => void) => {
+    gameInputListenersRef.current.add(listener);
+    return () => {
+      gameInputListenersRef.current.delete(listener);
+    };
+  }, []);
+
+  const sendDeviceRing = useCallback(
+    async (active: boolean) => {
+      if (!active) {
+        setRingingAlert(null);
+        void clearDeviceNotificationByTag('localdesk-ring');
+      }
+      await sendEvent(
+        { kind: 'device:ring', active, sourceDevice: deviceName },
+        { queueIfOffline: false }
+      );
+    },
+    [deviceName, sendEvent]
+  );
+
+  const dismissRingAlert = useCallback(() => {
+    setRingingAlert(null);
+    void clearDeviceNotificationByTag('localdesk-ring');
+    void sendEvent({ kind: 'device:ring', active: false, sourceDevice: deviceName }, { queueIfOffline: false });
+  }, [deviceName, sendEvent]);
+
+  const sendOpenUrl = useCallback(
+    async (rawUrl: string): Promise<boolean> => {
+      const normalized = /^https?:\/\//i.test(rawUrl.trim())
+        ? rawUrl.trim()
+        : `https://${rawUrl.trim()}`;
+      try {
+        const parsed = new URL(normalized);
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+        await sendEvent({
+          kind: 'device:open_url',
+          url: parsed.toString(),
+          sourceDevice: deviceName,
+        });
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    [deviceName, sendEvent]
+  );
+
+  const dismissPendingOpenUrl = useCallback(() => {
+    setPendingOpenUrl(null);
+  }, []);
+
   const setVideoQuality = useCallback(
     async (quality: VideoQualityPreset) => {
       setVideoQualityState(quality);
@@ -1895,8 +2479,11 @@ export function useBridgeClient({
     for (const id of pendingFilesRef.current.keys()) {
       deletedTransferIdsRef.current.add(id);
     }
-    for (const id of incomingFilesRef.current.keys()) {
+    for (const [id, buf] of incomingFilesRef.current.entries()) {
       deletedTransferIdsRef.current.add(id);
+      for (const c of buf.chunks) {
+        if (c) c.fill(0);
+      }
     }
     pendingFilesRef.current.clear();
     incomingFilesRef.current.clear();
@@ -1924,13 +2511,18 @@ export function useBridgeClient({
     });
     setSavedDevices([]);
     setChatMessages([]);
+    setWhiteboardStrokes([]);
+    setRingingAlert(null);
+    setPendingOpenUrl(null);
     setQueuedCount(0);
 
+    void sendEvent({ kind: 'privacy:purge_ack', targetType: 'all' }, { queueIfOffline: false });
     await purgeAllStoredData();
     if (typeof localStorage !== 'undefined') {
+      localStorage.removeItem('localdesk_last_adb_ip');
       localStorage.removeItem('airdesk_last_adb_ip');
     }
-  }, []);
+  }, [sendEvent]);
 
   const disconnect = useCallback(() => {
     manualDisconnectedRef.current = true;
@@ -1948,6 +2540,13 @@ export function useBridgeClient({
     dcRef.current = null;
     localStreamRef.current?.getTracks().forEach((t) => t.stop());
     localStreamRef.current = null;
+    if (audioTrackRef.current) {
+      audioTrackRef.current.stop();
+      audioTrackRef.current = null;
+    }
+    setAudioSharing(false);
+    stopWsMediaFallback();
+    setRemoteFallbackFrameUrl(null);
     setLocalStream(null);
     setLocalStreamSource('none');
     setRemoteStreamSource('none');
@@ -1959,9 +2558,12 @@ export function useBridgeClient({
     setPendingAuthRequest(null);
     setAuthStatus('idle');
     setPrivacyCurtain(false);
+    setWhiteboardStrokes([]);
+    setRingingAlert(null);
+    setPendingOpenUrl(null);
     setTransportMode('ws-relay');
     setStage('disconnected');
-  }, [pushSystemConnectionNotice]);
+  }, [pushSystemConnectionNotice, stopWsMediaFallback]);
 
   const reconnect = useCallback(() => {
     manualDisconnectedRef.current = false;
@@ -1987,6 +2589,8 @@ export function useBridgeClient({
     remotePeer,
     fingerprint,
     remoteStream,
+    remoteFallbackFrameUrl,
+    wsMediaRelayActive,
     localStream,
     localStreamSource,
     remoteStreamSource,
@@ -2012,6 +2616,21 @@ export function useBridgeClient({
     clearChatMessages,
     laserPoints,
     sendLaserPoint,
+    whiteboardStrokes,
+    sendWhiteboardStroke,
+    clearWhiteboard,
+    remoteGameState,
+    remoteSelectedGame,
+    sendGameSelect,
+    sendGameInput,
+    sendGameState,
+    subscribeGameInput,
+    ringingAlert,
+    sendDeviceRing,
+    dismissRingAlert,
+    pendingOpenUrl,
+    sendOpenUrl,
+    dismissPendingOpenUrl,
     videoQuality,
     setVideoQuality,
     connectionStats,
@@ -2028,6 +2647,7 @@ export function useBridgeClient({
     activeCall,
     sendEvent,
     sendClipboard,
+    sendClipboardImage,
     sendFiles,
     removeFileFromVault,
     clearAllFiles,

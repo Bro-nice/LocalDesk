@@ -1,63 +1,55 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
+  Bluetooth,
   Camera,
-  ChevronUp,
+  Cast,
   Circle,
-  Copy,
+  Eraser,
   Eye,
-  FileDown,
-  FolderOpen,
-  Image as ImageIcon,
-  Lock,
+  FlipHorizontal2,
+  Grid3x3,
   Maximize2,
-  MessageSquare,
   Minimize2,
   MonitorSmartphone,
+  PenTool,
   Phone,
+  PictureInPicture2,
   RotateCw,
-  SlidersHorizontal,
+  ScanText,
+  Sparkles,
   Square,
-  StickyNote,
   UploadCloud,
   Usb,
   Video,
   Volume1,
   Volume2,
-  Wifi,
+  ZoomIn,
 } from 'lucide-react';
 import {
   ActiveCall,
   BridgeEvent,
-  ClipboardItem,
   DesktopPlatform,
-  FileTransferItem,
   GestureFeedback,
   LaserPoint,
   MobilePlatform,
-  NotificationItem,
   PeerMetadata,
+  WhiteboardStroke,
 } from '../types/bridge';
-
-export interface SyncedScreenState {
-  activeApp: 'home' | 'notes' | 'messages' | 'files' | 'dialer' | 'browser';
-  noteDraft: string;
-  locked: boolean;
-  controlCenterOpen: boolean;
-}
 
 interface PhoneStageProps {
   mobileOs: MobilePlatform;
   onChangeMobileOs: (os: MobilePlatform) => void;
   desktopOs: DesktopPlatform;
   remoteStream: MediaStream | null;
+  remoteFallbackFrameUrl?: string | null;
   adbFrameUrl?: string | null;
+  adbMediaStream?: MediaStream | null;
   adbDeviceName?: string | null;
   onAdbTap?: (normX: number, normY: number) => void;
   onAdbSwipe?: (x1: number, y1: number, x2: number, y2: number, durationMs: number) => void;
   onAdbKey?: (keycode: string) => void;
   onAdbText?: (text: string) => void;
-  syncedScreen?: SyncedScreenState | null;
   remotePeer: PeerMetadata | null;
   isConnected: boolean;
   landscape: boolean;
@@ -65,33 +57,39 @@ interface PhoneStageProps {
   onSendEvent: (event: BridgeEvent, opts?: { queueIfOffline?: boolean }) => Promise<boolean>;
   onDropFiles: (files: FileList | File[]) => Promise<void>;
   onPushClipboardText: (text: string) => Promise<void>;
-  clipboardHistory: ClipboardItem[];
-  fileTransfers: FileTransferItem[];
-  notifications: NotificationItem[];
   activeCall: ActiveCall | null;
   onOpenCallsView?: () => void;
   viewOnly?: boolean;
   privacyCurtain?: boolean;
   laserPoints?: LaserPoint[];
   onLaserPoint?: (x: number, y: number, strokeId: string, clear?: boolean) => Promise<void> | void;
+  whiteboardStrokes?: WhiteboardStroke[];
+  onWhiteboardStroke?: (stroke: WhiteboardStroke) => Promise<void> | void;
+  onClearWhiteboard?: () => Promise<void> | void;
+  onSendScannedImage?: (dataUrl: string, caption?: string) => Promise<void>;
+  onOpenSmartView?: () => void;
+  smartViewLabel?: string | null;
   onRequestMobileMirror?: (mode: 'screen' | 'camera') => void;
   onOpenAdbSetup?: () => void;
+  onConnectBluetooth?: () => void;
+  bluetoothDeviceName?: string | null;
 }
 
-type PhoneAppId = 'home' | 'notes' | 'messages' | 'files' | 'dialer';
+const WHITEBOARD_COLORS = ['#14B8A6', '#F59E0B', '#EF4444', '#38BDF8'];
 
 export const PhoneStage: React.FC<PhoneStageProps> = ({
   mobileOs,
   onChangeMobileOs,
   desktopOs,
   remoteStream,
+  remoteFallbackFrameUrl,
   adbFrameUrl,
+  adbMediaStream,
   adbDeviceName,
   onAdbTap,
   onAdbSwipe,
   onAdbKey,
   onAdbText,
-  syncedScreen,
   remotePeer,
   isConnected,
   landscape,
@@ -99,21 +97,30 @@ export const PhoneStage: React.FC<PhoneStageProps> = ({
   onSendEvent,
   onDropFiles,
   onPushClipboardText,
-  clipboardHistory,
-  fileTransfers,
-  notifications,
   activeCall,
   onOpenCallsView,
   viewOnly = false,
   privacyCurtain = false,
   laserPoints = [],
   onLaserPoint,
+  whiteboardStrokes = [],
+  onWhiteboardStroke,
+  onClearWhiteboard,
+  onSendScannedImage,
+  onOpenSmartView,
+  smartViewLabel,
   onRequestMobileMirror,
   onOpenAdbSetup,
+  onConnectBluetooth,
+  bluetoothDeviceName,
 }) => {
   const stageWrapRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const adbVideoRef = useRef<HTMLVideoElement | null>(null);
   const adbImgRef = useRef<HTMLImageElement | null>(null);
+  const pipCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const pipRafRef = useRef<number | null>(null);
+  const pipVideoRef = useRef<HTMLVideoElement | null>(null);
   const surfaceRef = useRef<HTMLDivElement | null>(null);
   const lastCursorSentRef = useRef<number>(0);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
@@ -124,19 +131,41 @@ export const PhoneStage: React.FC<PhoneStageProps> = ({
   const [isFocused, setIsFocused] = useState(true);
   const [gestures, setGestures] = useState<GestureFeedback[]>([]);
   const [isDragOver, setIsDragOver] = useState(false);
-  const [activeApp, setActiveApp] = useState<PhoneAppId>('home');
-  const [controlCenterOpen, setControlCenterOpen] = useState(false);
-  const [phoneLocked, setPhoneLocked] = useState(false);
-  const [noteDraft, setNoteDraft] = useState(
-    'Ready for direct keyboard & trackpad control.\nDrag any file onto this window to send directly to your phone.'
-  );
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
-  const fitMode = 'contain' as const;
-  const laserMode = false;
   const [isRecording, setIsRecording] = useState(false);
+  const [isPipActive, setIsPipActive] = useState(false);
+  const [whiteboardMode, setWhiteboardMode] = useState(false);
+  const [inkColor, setInkColor] = useState<string>(WHITEBOARD_COLORS[0]);
+  const [activeDrawStroke, setActiveDrawStroke] = useState<WhiteboardStroke | null>(null);
   const [zoomScale, setZoomScale] = useState(1);
+  const [mirrorFlip, setMirrorFlip] = useState(false);
+  const [showGrid, setShowGrid] = useState(false);
+  const [cameraFilter, setCameraFilter] = useState<'normal' | 'lowlight' | 'crisp' | 'warm' | 'bw'>('normal');
   const [videoReady, setVideoReady] = useState(false);
+
+  const filterCssMap: Record<typeof cameraFilter, string | undefined> = {
+    normal: undefined,
+    lowlight: 'brightness(1.28) contrast(1.08)',
+    crisp: 'contrast(1.18) saturate(1.15)',
+    warm: 'sepia(0.18) saturate(1.12) brightness(1.03)',
+    bw: 'grayscale(1) contrast(1.15)',
+  };
+  const filterLabels: Record<typeof cameraFilter, string> = {
+    normal: 'Normal',
+    lowlight: 'Low-Light',
+    crisp: 'Crisp',
+    warm: 'Warm',
+    bw: 'B&W',
+  };
+  const cycleCameraFilter = () => {
+    const order: (typeof cameraFilter)[] = ['normal', 'lowlight', 'crisp', 'warm', 'bw'];
+    setCameraFilter((curr) => order[(order.indexOf(curr) + 1) % order.length]);
+  };
+  const mediaTransform =
+    zoomScale !== 1 || mirrorFlip
+      ? `scale(${zoomScale}) scaleX(${mirrorFlip ? -1 : 1})`
+      : undefined;
 
   const pointerDownRef = useRef<{
     x: number;
@@ -146,26 +175,8 @@ export const PhoneStage: React.FC<PhoneStageProps> = ({
     isLong: boolean;
   } | null>(null);
 
-  const isAdbActive = Boolean(adbFrameUrl);
-
-  // Sync incoming screen state from paired phone companion
-  useEffect(() => {
-    if (!syncedScreen) return;
-    if (
-      syncedScreen.activeApp === 'home' ||
-      syncedScreen.activeApp === 'notes' ||
-      syncedScreen.activeApp === 'messages' ||
-      syncedScreen.activeApp === 'files' ||
-      syncedScreen.activeApp === 'dialer'
-    ) {
-      setActiveApp(syncedScreen.activeApp);
-    }
-    if (typeof syncedScreen.noteDraft === 'string') {
-      setNoteDraft(syncedScreen.noteDraft);
-    }
-    setPhoneLocked(syncedScreen.locked);
-    setControlCenterOpen(syncedScreen.controlCenterOpen);
-  }, [syncedScreen]);
+  const isAdbActive = Boolean(adbMediaStream || adbFrameUrl);
+  const hasRealMedia = isAdbActive || Boolean(remoteStream) || Boolean(remoteFallbackFrameUrl);
 
   useEffect(() => {
     const el = videoRef.current;
@@ -175,6 +186,14 @@ export const PhoneStage: React.FC<PhoneStageProps> = ({
       el.play().catch(() => {});
     }
   }, [remoteStream]);
+
+  useEffect(() => {
+    const el = adbVideoRef.current;
+    if (el && adbMediaStream) {
+      el.srcObject = adbMediaStream;
+      el.play().catch(() => {});
+    }
+  }, [adbMediaStream]);
 
   useEffect(() => {
     if (gestures.length === 0) return;
@@ -189,10 +208,20 @@ export const PhoneStage: React.FC<PhoneStageProps> = ({
     const onFsChange = () => {
       setIsFullscreen(Boolean(document.fullscreenElement));
     };
+    const onLeavePip = () => {
+      setIsPipActive(false);
+      if (pipRafRef.current) {
+        cancelAnimationFrame(pipRafRef.current);
+        pipRafRef.current = null;
+      }
+    };
     document.addEventListener('fullscreenchange', onFsChange);
+    document.addEventListener('leavepictureinpicture', onLeavePip);
     return () => {
       document.removeEventListener('fullscreenchange', onFsChange);
+      document.removeEventListener('leavepictureinpicture', onLeavePip);
       if (recordRafRef.current) cancelAnimationFrame(recordRafRef.current);
+      if (pipRafRef.current) cancelAnimationFrame(pipRafRef.current);
       if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
         mediaRecorderRef.current.stop();
       }
@@ -214,17 +243,24 @@ export const PhoneStage: React.FC<PhoneStageProps> = ({
         await document.exitFullscreen();
       }
     } catch {
-      // Fullscreen may be blocked in embedded iframe
       showToast('Fullscreen unavailable in preview');
     }
   };
 
   const captureScreenshot = () => {
+    if (!hasRealMedia) {
+      showToast('Connect a live screen stream first');
+      return;
+    }
     const canvas = document.createElement('canvas');
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    if (adbImgRef.current && adbImgRef.current.naturalWidth > 0) {
+    if (adbVideoRef.current && adbVideoRef.current.videoWidth > 0) {
+      canvas.width = adbVideoRef.current.videoWidth;
+      canvas.height = adbVideoRef.current.videoHeight;
+      ctx.drawImage(adbVideoRef.current, 0, 0);
+    } else if (adbImgRef.current && adbImgRef.current.naturalWidth > 0) {
       canvas.width = adbImgRef.current.naturalWidth;
       canvas.height = adbImgRef.current.naturalHeight;
       ctx.drawImage(adbImgRef.current, 0, 0);
@@ -233,16 +269,7 @@ export const PhoneStage: React.FC<PhoneStageProps> = ({
       canvas.height = videoRef.current.videoHeight;
       ctx.drawImage(videoRef.current, 0, 0);
     } else {
-      canvas.width = 720;
-      canvas.height = 1480;
-      ctx.fillStyle = '#0E1719';
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
-      ctx.fillStyle = '#E2E8F0';
-      ctx.font = '600 28px sans-serif';
-      ctx.fillText(remotePeer?.deviceName || 'LocalDesk Mirror', 48, 88);
-      ctx.fillStyle = '#94A3B8';
-      ctx.font = '20px sans-serif';
-      ctx.fillText(`Active View: ${activeApp}`, 48, 128);
+      return;
     }
 
     canvas.toBlob((blob) => {
@@ -255,6 +282,117 @@ export const PhoneStage: React.FC<PhoneStageProps> = ({
       setTimeout(() => URL.revokeObjectURL(url), 4000);
       showToast('Screenshot saved');
     }, 'image/png');
+  };
+
+  const captureDocumentScan = () => {
+    if (!hasRealMedia) {
+      showToast('Connect a live screen or camera stream first');
+      return;
+    }
+    const canvas = document.createElement('canvas');
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    let srcW = 0;
+    let srcH = 0;
+    let srcEl: CanvasImageSource | null = null;
+    if (adbVideoRef.current && adbVideoRef.current.videoWidth > 0) {
+      srcW = adbVideoRef.current.videoWidth;
+      srcH = adbVideoRef.current.videoHeight;
+      srcEl = adbVideoRef.current;
+    } else if (adbImgRef.current && adbImgRef.current.naturalWidth > 0) {
+      srcW = adbImgRef.current.naturalWidth;
+      srcH = adbImgRef.current.naturalHeight;
+      srcEl = adbImgRef.current;
+    } else if (videoRef.current && videoRef.current.videoWidth > 0) {
+      srcW = videoRef.current.videoWidth;
+      srcH = videoRef.current.videoHeight;
+      srcEl = videoRef.current;
+    }
+    if (!srcEl || srcW <= 0 || srcH <= 0) return;
+
+    canvas.width = srcW;
+    canvas.height = srcH;
+    ctx.filter = 'grayscale(100%) contrast(165%) brightness(108%)';
+    ctx.drawImage(srcEl, 0, 0, srcW, srcH);
+
+    canvas.toBlob((blob) => {
+      if (!blob) return;
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `localdesk-scan-${Date.now()}.png`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 4000);
+      if (onSendScannedImage) {
+        const dataUrl = canvas.toDataURL('image/jpeg', 0.88);
+        void onSendScannedImage(dataUrl, 'Scanned Document');
+        showToast('Document scan saved & synced');
+      } else {
+        showToast('Document scan saved');
+      }
+    }, 'image/png');
+  };
+
+  const togglePictureInPicture = async () => {
+    try {
+      if (document.pictureInPictureElement) {
+        await document.exitPictureInPicture();
+        setIsPipActive(false);
+        return;
+      }
+      if (!hasRealMedia) {
+        showToast('Start a live stream first');
+        return;
+      }
+      const directVideo =
+        (adbVideoRef.current && adbVideoRef.current.videoWidth > 0 ? adbVideoRef.current : null) ||
+        (videoRef.current && videoRef.current.videoWidth > 0 ? videoRef.current : null);
+      if (directVideo && typeof directVideo.requestPictureInPicture === 'function') {
+        await directVideo.requestPictureInPicture();
+        setIsPipActive(true);
+        return;
+      }
+
+      // Canvas-backed hidden video for JPEG/fallback frames
+      if (!pipCanvasRef.current) {
+        pipCanvasRef.current = document.createElement('canvas');
+        pipCanvasRef.current.width = landscape ? 960 : 540;
+        pipCanvasRef.current.height = landscape ? 540 : 960;
+      }
+      if (!pipVideoRef.current) {
+        const v = document.createElement('video');
+        v.muted = true;
+        v.playsInline = true;
+        pipVideoRef.current = v;
+      }
+      const canvas = pipCanvasRef.current;
+      const ctx = canvas.getContext('2d');
+      const v = pipVideoRef.current;
+      if (!ctx || !v || typeof v.requestPictureInPicture !== 'function') {
+        showToast('Picture-in-Picture unsupported');
+        return;
+      }
+
+      const pump = () => {
+        if (adbImgRef.current && adbImgRef.current.naturalWidth > 0) {
+          ctx.fillStyle = '#000';
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+          ctx.drawImage(adbImgRef.current, 0, 0, canvas.width, canvas.height);
+        }
+        pipRafRef.current = requestAnimationFrame(pump);
+      };
+      pump();
+
+      if (!v.srcObject) {
+        v.srcObject = canvas.captureStream(24);
+      }
+      await v.play();
+      await v.requestPictureInPicture();
+      setIsPipActive(true);
+    } catch {
+      showToast('Floating window blocked by browser');
+    }
   };
 
   const toggleRecording = () => {
@@ -270,6 +408,10 @@ export const PhoneStage: React.FC<PhoneStageProps> = ({
       showToast('Recording saved');
       return;
     }
+    if (!hasRealMedia) {
+      showToast('Start a live screen stream first');
+      return;
+    }
 
     const canvas = document.createElement('canvas');
     canvas.width = landscape ? 1280 : 720;
@@ -283,16 +425,12 @@ export const PhoneStage: React.FC<PhoneStageProps> = ({
     const drawFrame = () => {
       ctx.fillStyle = '#06090B';
       ctx.fillRect(0, 0, canvas.width, canvas.height);
-      if (adbImgRef.current && adbImgRef.current.naturalWidth > 0) {
+      if (adbVideoRef.current && adbVideoRef.current.videoWidth > 0) {
+        ctx.drawImage(adbVideoRef.current, 0, 0, canvas.width, canvas.height);
+      } else if (adbImgRef.current && adbImgRef.current.naturalWidth > 0) {
         ctx.drawImage(adbImgRef.current, 0, 0, canvas.width, canvas.height);
       } else if (videoRef.current && videoRef.current.videoWidth > 0) {
         ctx.drawImage(videoRef.current, 0, 0, canvas.width, canvas.height);
-      } else {
-        ctx.fillStyle = '#0F172A';
-        ctx.fillRect(0, 0, canvas.width, canvas.height);
-        ctx.fillStyle = '#14B8A6';
-        ctx.font = '600 24px sans-serif';
-        ctx.fillText('LocalDesk Session Recording', 36, 72);
       }
       recordRafRef.current = requestAnimationFrame(drawFrame);
     };
@@ -324,26 +462,21 @@ export const PhoneStage: React.FC<PhoneStageProps> = ({
   };
 
   const handleWindowKeyDown = async (e: React.KeyboardEvent<HTMLDivElement>) => {
-    if (viewOnly) return;
+    if (viewOnly || !hasRealMedia) return;
     const target = e.target as HTMLElement | null;
-    const inNativeInput =
+    if (
       target &&
-      (target.tagName === 'INPUT' ||
-        target.tagName === 'TEXTAREA' ||
-        target.isContentEditable);
-
-    if (inNativeInput) return;
+      (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)
+    ) {
+      return;
+    }
 
     const mod = desktopOs === 'macos' ? e.metaKey : e.ctrlKey;
 
     if (mod && e.key.toLowerCase() === 'h') {
       e.preventDefault();
       if (isAdbActive) onAdbKey?.('KEYCODE_HOME');
-      else {
-        setActiveApp('home');
-        setControlCenterOpen(false);
-        onSendEvent({ kind: 'input:key', action: 'home' });
-      }
+      else onSendEvent({ kind: 'input:key', action: 'home' });
       showToast('Home');
       return;
     }
@@ -355,14 +488,13 @@ export const PhoneStage: React.FC<PhoneStageProps> = ({
         if (text) {
           if (isAdbActive) onAdbText?.(text);
           else {
-            setNoteDraft((prev) => prev + text);
             await onPushClipboardText(text);
             await onSendEvent({ kind: 'input:key', action: 'text', text });
           }
           showToast('Pasted to phone');
         }
       } catch {
-        // Ignore clipboard permission denial
+        // Clipboard denied
       }
       return;
     }
@@ -370,11 +502,7 @@ export const PhoneStage: React.FC<PhoneStageProps> = ({
     if (e.key === 'Escape') {
       e.preventDefault();
       if (isAdbActive) onAdbKey?.('KEYCODE_BACK');
-      else {
-        if (controlCenterOpen) setControlCenterOpen(false);
-        else setActiveApp('home');
-        onSendEvent({ kind: 'input:key', action: 'back' });
-      }
+      else onSendEvent({ kind: 'input:key', action: 'back' });
       showToast('Back');
       return;
     }
@@ -382,30 +510,21 @@ export const PhoneStage: React.FC<PhoneStageProps> = ({
     if (e.key === 'Backspace') {
       e.preventDefault();
       if (isAdbActive) onAdbKey?.('KEYCODE_DEL');
-      else {
-        setNoteDraft((prev) => prev.slice(0, -1));
-        onSendEvent({ kind: 'input:key', action: 'backspace' });
-      }
+      else onSendEvent({ kind: 'input:key', action: 'backspace' });
       return;
     }
 
     if (e.key === 'Enter') {
       e.preventDefault();
       if (isAdbActive) onAdbKey?.('KEYCODE_ENTER');
-      else {
-        setNoteDraft((prev) => prev + '\n');
-        onSendEvent({ kind: 'input:key', action: 'enter' });
-      }
+      else onSendEvent({ kind: 'input:key', action: 'enter' });
       return;
     }
 
     if (e.key === ' ') {
       e.preventDefault();
       if (isAdbActive) onAdbKey?.('KEYCODE_SPACE');
-      else {
-        setNoteDraft((prev) => prev + ' ');
-        onSendEvent({ kind: 'input:key', action: 'text', text: ' ' });
-      }
+      else onSendEvent({ kind: 'input:key', action: 'text', text: ' ' });
       return;
     }
 
@@ -432,10 +551,7 @@ export const PhoneStage: React.FC<PhoneStageProps> = ({
     if (e.key.length === 1 && !mod && !e.altKey) {
       e.preventDefault();
       if (isAdbActive) onAdbText?.(e.key);
-      else {
-        setNoteDraft((prev) => prev + e.key);
-        onSendEvent({ kind: 'input:key', action: 'text', text: e.key });
-      }
+      else onSendEvent({ kind: 'input:key', action: 'text', text: e.key });
     }
   };
 
@@ -443,11 +559,18 @@ export const PhoneStage: React.FC<PhoneStageProps> = ({
     const rect = surfaceRef.current?.getBoundingClientRect();
     if (!rect || rect.width === 0 || rect.height === 0) return { x: 0.5, y: 0.5 };
 
-    // Account for letterboxed media (object-contain) so ADB / video taps hit exact phone pixels
     const mediaWidth =
-      (isAdbActive ? adbImgRef.current?.naturalWidth : videoRef.current?.videoWidth) || 0;
+      (adbMediaStream
+        ? adbVideoRef.current?.videoWidth
+        : adbFrameUrl || remoteFallbackFrameUrl
+        ? adbImgRef.current?.naturalWidth
+        : videoRef.current?.videoWidth) || 0;
     const mediaHeight =
-      (isAdbActive ? adbImgRef.current?.naturalHeight : videoRef.current?.videoHeight) || 0;
+      (adbMediaStream
+        ? adbVideoRef.current?.videoHeight
+        : adbFrameUrl || remoteFallbackFrameUrl
+        ? adbImgRef.current?.naturalHeight
+        : videoRef.current?.videoHeight) || 0;
 
     if (mediaWidth > 0 && mediaHeight > 0) {
       const containerAspect = rect.width / rect.height;
@@ -486,11 +609,17 @@ export const PhoneStage: React.FC<PhoneStageProps> = ({
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     const { x, y } = getNormalizedCoords(e.clientX, e.clientY);
+    if (whiteboardMode && activeDrawStroke) {
+      setActiveDrawStroke((prev) =>
+        prev ? { ...prev, points: [...prev.points.slice(-180), { x, y }] } : null
+      );
+      return;
+    }
     if (activeLaserStrokeRef.current) {
       onLaserPoint?.(x, y, activeLaserStrokeRef.current);
       return;
     }
-    if (!isConnected || isAdbActive || viewOnly) return;
+    if (!isConnected || isAdbActive || viewOnly || !hasRealMedia) return;
     const now = performance.now();
     if (now - lastCursorSentRef.current < 32) return;
     lastCursorSentRef.current = now;
@@ -499,7 +628,13 @@ export const PhoneStage: React.FC<PhoneStageProps> = ({
 
   const handlePointerLeave = () => {
     activeLaserStrokeRef.current = null;
-    if (!isConnected || isAdbActive || viewOnly) return;
+    if (activeDrawStroke) {
+      if (activeDrawStroke.points.length > 1) {
+        void onWhiteboardStroke?.(activeDrawStroke);
+      }
+      setActiveDrawStroke(null);
+    }
+    if (!isConnected || isAdbActive || viewOnly || !hasRealMedia) return;
     onSendEvent(
       { kind: 'input:cursor', x: 0.5, y: 0.5, visible: false },
       { queueIfOffline: false }
@@ -511,7 +646,18 @@ export const PhoneStage: React.FC<PhoneStageProps> = ({
     if (e.button === 2) return;
     const { x, y } = getNormalizedCoords(e.clientX, e.clientY);
 
-    if (laserMode || e.shiftKey) {
+    if (whiteboardMode) {
+      setActiveDrawStroke({
+        id: crypto.randomUUID(),
+        color: inkColor,
+        points: [{ x, y }],
+      });
+      return;
+    }
+
+    if (!hasRealMedia) return;
+
+    if (e.shiftKey) {
       const strokeId = crypto.randomUUID();
       activeLaserStrokeRef.current = strokeId;
       onLaserPoint?.(x, y, strokeId);
@@ -541,16 +687,28 @@ export const PhoneStage: React.FC<PhoneStageProps> = ({
       }
     }, 450);
 
-    pointerDownRef.current = {
-      x,
-      y,
-      time: Date.now(),
-      timerId,
-      isLong: false,
-    };
+    pointerDownRef.current = { x, y, time: Date.now(), timerId, isLong: false };
   };
 
   const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (whiteboardMode && activeDrawStroke) {
+      const finalStroke =
+        activeDrawStroke.points.length > 1
+          ? activeDrawStroke
+          : {
+              ...activeDrawStroke,
+              points: [
+                ...activeDrawStroke.points,
+                {
+                  x: Math.min(1, activeDrawStroke.points[0].x + 0.004),
+                  y: Math.min(1, activeDrawStroke.points[0].y + 0.004),
+                },
+              ],
+            };
+      setActiveDrawStroke(null);
+      void onWhiteboardStroke?.(finalStroke);
+      return;
+    }
     if (activeLaserStrokeRef.current) {
       activeLaserStrokeRef.current = null;
       return;
@@ -559,7 +717,7 @@ export const PhoneStage: React.FC<PhoneStageProps> = ({
     pointerDownRef.current = null;
     if (!down) return;
     if (down.timerId) window.clearTimeout(down.timerId);
-    if (down.isLong || viewOnly) return;
+    if (down.isLong || viewOnly || !hasRealMedia) return;
 
     const { x, y } = getNormalizedCoords(e.clientX, e.clientY);
     const dx = x - down.x;
@@ -568,46 +726,20 @@ export const PhoneStage: React.FC<PhoneStageProps> = ({
     const durationMs = Math.max(40, Date.now() - down.time);
 
     if (dist > 0.05) {
+      pushGestureFeedback({ kind: 'swipe', x: down.x, y: down.y, endX: x, endY: y });
       if (isAdbActive) {
-        pushGestureFeedback({ kind: 'swipe', x: down.x, y: down.y, endX: x, endY: y });
         onAdbSwipe?.(down.x, down.y, x, y, durationMs);
-        return;
+      } else {
+        onSendEvent({
+          kind: 'input:swipe',
+          startX: down.x,
+          startY: down.y,
+          endX: x,
+          endY: y,
+          durationMs,
+          gesture: 'swipe',
+        });
       }
-
-      let gesture: 'swipe' | 'edge-back' | 'home' | 'recents' | 'control-center' = 'swipe';
-      if (down.y > 0.88 && dy < -0.14) {
-        gesture = durationMs > 380 ? 'recents' : 'home';
-        setActiveApp('home');
-        setControlCenterOpen(false);
-        showToast(gesture === 'recents' ? 'App Switcher' : 'Home');
-      } else if (down.y < 0.14 && dy > 0.12) {
-        gesture = 'control-center';
-        setControlCenterOpen(true);
-        showToast('Control Center');
-      } else if ((down.x < 0.08 && dx > 0.14) || (down.x > 0.92 && dx < -0.14)) {
-        gesture = 'edge-back';
-        if (controlCenterOpen) setControlCenterOpen(false);
-        else setActiveApp('home');
-        showToast('Back');
-      }
-
-      pushGestureFeedback({
-        kind: 'swipe',
-        x: down.x,
-        y: down.y,
-        endX: x,
-        endY: y,
-      });
-
-      onSendEvent({
-        kind: 'input:swipe',
-        startX: down.x,
-        startY: down.y,
-        endX: x,
-        endY: y,
-        durationMs,
-        gesture,
-      });
     } else {
       pushGestureFeedback({ kind: 'tap', x, y });
       if (isAdbActive) {
@@ -626,18 +758,11 @@ export const PhoneStage: React.FC<PhoneStageProps> = ({
 
   const handleContextMenu = (e: React.MouseEvent<HTMLDivElement>) => {
     e.preventDefault();
-    if (viewOnly) return;
+    if (viewOnly || !hasRealMedia) return;
     const { x, y } = getNormalizedCoords(e.clientX, e.clientY);
     pushGestureFeedback({ kind: 'tap', x, y });
     if (isAdbActive) {
       onAdbKey?.('KEYCODE_BACK');
-      showToast('Back');
-      return;
-    }
-    if (mobileOs === 'android') {
-      if (controlCenterOpen) setControlCenterOpen(false);
-      else setActiveApp('home');
-      onSendEvent({ kind: 'input:key', action: 'back' });
       showToast('Back');
     } else {
       onSendEvent({ kind: 'input:tap', x, y, button: 'right', timestamp: Date.now() });
@@ -645,27 +770,26 @@ export const PhoneStage: React.FC<PhoneStageProps> = ({
   };
 
   const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
-    if (viewOnly) return;
+    if (viewOnly || !hasRealMedia) return;
     const { x, y } = getNormalizedCoords(e.clientX, e.clientY);
     if (e.ctrlKey || e.metaKey) {
       e.preventDefault();
       const scaleDelta = e.deltaY < 0 ? 0.1 : -0.1;
       setZoomScale((prev) => Math.max(1, Math.min(2, Number((prev + scaleDelta).toFixed(2)))));
-      onSendEvent({ kind: 'input:pinch', x, y, scaleDelta }, { queueIfOffline: false });
       return;
     }
     if (isAdbActive) {
       const dir = e.deltaY > 0 ? -0.18 : 0.18;
       onAdbSwipe?.(x, y, x, Math.max(0.05, Math.min(0.95, y + dir)), 180);
-      return;
+    } else {
+      onSendEvent({
+        kind: 'input:scroll',
+        x,
+        y,
+        deltaX: Math.round(e.deltaX),
+        deltaY: Math.round(e.deltaY),
+      });
     }
-    onSendEvent({
-      kind: 'input:scroll',
-      x,
-      y,
-      deltaX: Math.round(e.deltaX),
-      deltaY: Math.round(e.deltaY),
-    });
   };
 
   const handleDrop = async (e: React.DragEvent<HTMLDivElement>) => {
@@ -676,7 +800,7 @@ export const PhoneStage: React.FC<PhoneStageProps> = ({
       const { x, y } = getNormalizedCoords(e.clientX, e.clientY);
       pushGestureFeedback({ kind: 'drop', x, y });
       await onDropFiles(e.dataTransfer.files);
-      showToast(`Sending ${e.dataTransfer.files.length} file(s) directly`);
+      showToast(`Sending ${e.dataTransfer.files.length} file(s)`);
     }
   };
 
@@ -699,40 +823,14 @@ export const PhoneStage: React.FC<PhoneStageProps> = ({
         return;
       }
     }
-
-    if (action === 'home') {
-      setActiveApp('home');
-      setControlCenterOpen(false);
-    } else if (action === 'back') {
-      if (controlCenterOpen) setControlCenterOpen(false);
-      else setActiveApp('home');
-    } else if (action === 'control-center') {
-      setControlCenterOpen((v) => !v);
-    } else if (action === 'power') {
-      setPhoneLocked((v) => !v);
-    } else if (action === 'rotate') {
+    if (action === 'rotate') {
       onToggleLandscape();
     }
     onSendEvent({ kind: 'input:key', action });
     showToast(label);
   };
 
-  const openAppFromDesktop = (app: PhoneAppId) => {
-    setActiveApp(app);
-    onSendEvent({
-      kind: 'screen:sync',
-      activeApp: app,
-      noteDraft,
-      locked: phoneLocked,
-      controlCenterOpen,
-    });
-  };
-
-  const latestFiles = fileTransfers.slice(0, 6);
-  const visibleNotifications = notifications.slice(0, 5);
   const modLabel = desktopOs === 'macos' ? 'Cmd' : 'Ctrl';
-
-  // Group laser points by strokeId for clean SVG polylines
   const laserStrokes = new Map<string, LaserPoint[]>();
   for (const pt of laserPoints) {
     const arr = laserStrokes.get(pt.strokeId) || [];
@@ -750,52 +848,89 @@ export const PhoneStage: React.FC<PhoneStageProps> = ({
       {/* Window Title Strip */}
       <div className="w-full max-w-[460px] flex items-center justify-between gap-3 px-2">
         <div className="min-w-0">
-          <div className="text-sm font-medium text-slate-900 dark:text-white truncate flex items-center gap-1.5">
-            <span>
-              {isAdbActive
-                ? `${adbDeviceName ?? 'Android Device'} (Native ADB)`
-                : remotePeer
-                ? remotePeer.deviceName
-                : 'Phone Mirror Window'}
-            </span>
+          <div className="text-sm font-medium text-slate-900 dark:text-white truncate">
+            {isAdbActive
+              ? `${adbDeviceName ?? 'Android Device'} (Native Screen)`
+              : remotePeer
+              ? remotePeer.deviceName
+              : 'Phone Screen Mirror'}
           </div>
           <div className="text-xs text-slate-500 dark:text-slate-400 truncate">
-            {viewOnly ? (
-              <span className="inline-flex items-center gap-1 text-amber-600 dark:text-amber-400">
-                <Eye className="w-3 h-3" />
-                View-Only Mode
-              </span>
-            ) : privacyCurtain ? (
-              <span className="text-teal-600 dark:text-teal-400">
-                Privacy Curtain Active on Phone
-              </span>
-            ) : isAdbActive ? (
-              'Native OS Mirror & Touch Control Active'
-            ) : remoteStream ? (
-              'Live WebRTC Screen Video Active'
-            ) : isFocused ? (
-              `Keyboard & trackpad active · ${modLabel}+H Home`
-            ) : (
-              'Click phone screen to type & control'
-            )}
+            {viewOnly
+              ? 'View-Only Mode'
+              : privacyCurtain
+              ? 'Privacy Curtain Active on Phone'
+              : isAdbActive
+              ? 'Live Android OS Screen & Touch Control'
+              : remoteStream
+              ? 'Live WebRTC Video Stream'
+              : isConnected
+              ? `Paired · Waiting for phone screen share (${modLabel}+H Home)`
+              : 'Waiting for phone connection'}
           </div>
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
+            title={whiteboardMode ? 'Exit Whiteboard Draw' : 'Draw / Annotate on Screen'}
+            onClick={() => setWhiteboardMode((v) => !v)}
+            className={`min-w-[32px] min-h-[32px] flex items-center justify-center rounded-lg border transition-colors focus-visible:outline-2 focus-visible:outline-teal-500 ${
+              whiteboardMode
+                ? 'bg-teal-600 border-teal-600 text-white'
+                : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-[#12191C] text-slate-600 dark:text-slate-300 hover:border-teal-500'
+            }`}
+            aria-label="Toggle Whiteboard Draw"
+          >
+            <PenTool className="w-3.5 h-3.5" />
+          </button>
+          {(whiteboardStrokes.length > 0 || whiteboardMode) && onClearWhiteboard && (
+            <button
+              type="button"
+              title="Clear Whiteboard Strokes"
+              onClick={() => void onClearWhiteboard()}
+              className="min-w-[32px] min-h-[32px] flex items-center justify-center rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#12191C] text-slate-600 dark:text-slate-300 hover:border-rose-500 transition-colors focus-visible:outline-2 focus-visible:outline-teal-500"
+              aria-label="Clear Whiteboard"
+            >
+              <Eraser className="w-3.5 h-3.5" />
+            </button>
+          )}
+          <button
+            type="button"
+            title="Scan Document (High Contrast)"
+            onClick={captureDocumentScan}
+            className="min-w-[32px] min-h-[32px] flex items-center justify-center rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#12191C] text-slate-600 dark:text-slate-300 hover:border-teal-500 transition-colors focus-visible:outline-2 focus-visible:outline-teal-500"
+            aria-label="Scan Document"
+          >
+            <ScanText className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
             title="Save Screenshot"
             onClick={captureScreenshot}
-            className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#12191C] text-slate-600 dark:text-slate-300 hover:border-teal-500 transition-colors"
+            className="min-w-[32px] min-h-[32px] flex items-center justify-center rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#12191C] text-slate-600 dark:text-slate-300 hover:border-teal-500 transition-colors focus-visible:outline-2 focus-visible:outline-teal-500"
             aria-label="Save Screenshot"
           >
             <Camera className="w-3.5 h-3.5" />
           </button>
           <button
             type="button"
+            title={isPipActive ? 'Exit Floating Window' : 'Floating Picture-in-Picture Window'}
+            onClick={() => void togglePictureInPicture()}
+            className={`min-w-[32px] min-h-[32px] flex items-center justify-center rounded-lg border transition-colors focus-visible:outline-2 focus-visible:outline-teal-500 ${
+              isPipActive
+                ? 'bg-teal-600 border-teal-600 text-white'
+                : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-[#12191C] text-slate-600 dark:text-slate-300 hover:border-teal-500'
+            }`}
+            aria-label="Floating Picture in Picture"
+          >
+            <PictureInPicture2 className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
             title={isRecording ? 'Stop Recording' : 'Record Screen'}
             onClick={toggleRecording}
-            className={`p-1.5 rounded-lg border text-xs transition-colors ${
+            className={`min-w-[32px] min-h-[32px] flex items-center justify-center rounded-lg border text-xs transition-colors focus-visible:outline-2 focus-visible:outline-teal-500 ${
               isRecording
                 ? 'bg-rose-600 border-rose-600 text-white'
                 : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-[#12191C] text-slate-600 dark:text-slate-300 hover:border-teal-500'
@@ -806,9 +941,66 @@ export const PhoneStage: React.FC<PhoneStageProps> = ({
           </button>
           <button
             type="button"
+            title={`Zoom (${zoomScale}x)`}
+            onClick={() => setZoomScale((z) => (z === 1 ? 1.5 : z === 1.5 ? 2 : 1))}
+            className={`min-w-[32px] min-h-[32px] flex items-center justify-center rounded-lg border transition-colors focus-visible:outline-2 focus-visible:outline-teal-500 ${
+              zoomScale > 1
+                ? 'bg-teal-600 border-teal-600 text-white'
+                : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-[#12191C] text-slate-600 dark:text-slate-300 hover:border-teal-500'
+            }`}
+            aria-label="Cycle Zoom"
+          >
+            <ZoomIn className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            title={mirrorFlip ? 'Unflip Camera (Normal)' : 'Mirror Flip Camera'}
+            onClick={() => setMirrorFlip((v) => !v)}
+            className={`min-w-[32px] min-h-[32px] flex items-center justify-center rounded-lg border transition-colors focus-visible:outline-2 focus-visible:outline-teal-500 ${
+              mirrorFlip
+                ? 'bg-teal-600 border-teal-600 text-white'
+                : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-[#12191C] text-slate-600 dark:text-slate-300 hover:border-teal-500'
+            }`}
+            aria-label="Toggle Mirror Flip"
+          >
+            <FlipHorizontal2 className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            title={`Camera Filter: ${filterLabels[cameraFilter]}`}
+            onClick={() => {
+              cycleCameraFilter();
+              const order: (typeof cameraFilter)[] = ['normal', 'lowlight', 'crisp', 'warm', 'bw'];
+              const next = order[(order.indexOf(cameraFilter) + 1) % order.length];
+              showToast(`Filter: ${filterLabels[next]}`);
+            }}
+            className={`min-w-[32px] min-h-[32px] flex items-center justify-center rounded-lg border transition-colors focus-visible:outline-2 focus-visible:outline-teal-500 ${
+              cameraFilter !== 'normal'
+                ? 'bg-teal-600 border-teal-600 text-white'
+                : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-[#12191C] text-slate-600 dark:text-slate-300 hover:border-teal-500'
+            }`}
+            aria-label="Cycle Camera Filter"
+          >
+            <Sparkles className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            title={showGrid ? 'Hide Framing Grid' : 'Show Rule-of-Thirds Grid'}
+            onClick={() => setShowGrid((v) => !v)}
+            className={`min-w-[32px] min-h-[32px] flex items-center justify-center rounded-lg border transition-colors focus-visible:outline-2 focus-visible:outline-teal-500 ${
+              showGrid
+                ? 'bg-teal-600 border-teal-600 text-white'
+                : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-[#12191C] text-slate-600 dark:text-slate-300 hover:border-teal-500'
+            }`}
+            aria-label="Toggle Framing Grid"
+          >
+            <Grid3x3 className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
             title={isFullscreen ? 'Exit Fullscreen' : 'Fullscreen'}
             onClick={toggleFullscreen}
-            className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#12191C] text-slate-600 dark:text-slate-300 hover:border-teal-500 transition-colors"
+            className="min-w-[32px] min-h-[32px] flex items-center justify-center rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#12191C] text-slate-600 dark:text-slate-300 hover:border-teal-500 transition-colors focus-visible:outline-2 focus-visible:outline-teal-500"
             aria-label="Toggle Fullscreen"
           >
             {isFullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
@@ -841,6 +1033,33 @@ export const PhoneStage: React.FC<PhoneStageProps> = ({
         </div>
       </div>
 
+      {whiteboardMode && (
+        <div className="flex items-center gap-2 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#12191C] text-xs">
+          <span className="font-medium text-slate-600 dark:text-slate-300">Ink:</span>
+          {WHITEBOARD_COLORS.map((color) => (
+            <button
+              key={color}
+              type="button"
+              onClick={() => setInkColor(color)}
+              className={`w-5 h-5 rounded-full border-2 transition-transform ${
+                inkColor === color ? 'border-slate-900 dark:border-white scale-110' : 'border-transparent'
+              }`}
+              style={{ backgroundColor: color }}
+              aria-label={`Ink Color ${color}`}
+            />
+          ))}
+          {onClearWhiteboard && (
+            <button
+              type="button"
+              onClick={() => void onClearWhiteboard()}
+              className="ml-2 text-xs text-rose-600 dark:text-rose-400 hover:underline font-medium"
+            >
+              Clear
+            </button>
+          )}
+        </div>
+      )}
+
       {/* Hardware Bezel */}
       <div
         className={`relative rounded-[2.6rem] p-2.5 bg-slate-900 dark:bg-[#06090B] border border-slate-700/80 dark:border-slate-800 shadow-[0_24px_60px_-15px_rgba(15,23,42,0.28)] dark:shadow-[0_24px_60px_-15px_rgba(0,0,0,0.7)] transition-all duration-200 ${
@@ -869,14 +1088,14 @@ export const PhoneStage: React.FC<PhoneStageProps> = ({
             />
             <button
               type="button"
-              title="Lock / Wake"
-              onClick={() => triggerHardwareAction('power', phoneLocked ? 'Unlocked' : 'Locked')}
+              title="Screen Power"
+              onClick={() => triggerHardwareAction('power', 'Power')}
               className="absolute -right-1.5 top-32 w-1 h-14 bg-slate-600 hover:bg-teal-500 rounded-r cursor-pointer transition-colors"
             />
           </>
         )}
 
-        {/* Focusable Interactive Screen Surface */}
+        {/* Focusable Real Screen Surface */}
         <div
           ref={surfaceRef}
           tabIndex={0}
@@ -896,11 +1115,33 @@ export const PhoneStage: React.FC<PhoneStageProps> = ({
           onDragLeave={() => setIsDragOver(false)}
           onDrop={handleDrop}
           className={`relative w-full h-full rounded-[2rem] overflow-hidden bg-slate-950 text-white flex flex-col outline-none transition-shadow ${
-            laserMode ? 'cursor-crosshair' : ''
-          } ${isFocused ? 'ring-2 ring-teal-500/60' : ''}`}
+            isFocused && hasRealMedia ? 'ring-2 ring-teal-500/60' : ''
+          }`}
         >
-          {/* Priority 1: Native Android Physical Screen Stream (ADB Wireless) */}
-          {adbFrameUrl ? (
+          {viewOnly && hasRealMedia && (
+            <div className="absolute top-3 left-1/2 -translate-x-1/2 z-30 px-2.5 py-1 rounded-lg bg-black/70 text-[11px] text-amber-300 flex items-center gap-1">
+              <Eye className="w-3 h-3" />
+              View Only
+            </div>
+          )}
+
+          {/* Priority 1: Native Android Screen Stream (H.264 WebCodecs or JPEG) */}
+          {adbMediaStream ? (
+            <div className="w-full h-full bg-black overflow-hidden">
+              <video
+                ref={adbVideoRef}
+                autoPlay
+                playsInline
+                muted
+                style={
+                  zoomScale !== 1
+                    ? { transform: `scale(${zoomScale})`, transformOrigin: 'center center' }
+                    : undefined
+                }
+                className="w-full h-full object-contain bg-black pointer-events-none select-none transition-transform duration-100"
+              />
+            </div>
+          ) : adbFrameUrl ? (
             <div className="w-full h-full bg-black overflow-hidden">
               <img
                 ref={adbImgRef}
@@ -916,7 +1157,7 @@ export const PhoneStage: React.FC<PhoneStageProps> = ({
               />
             </div>
           ) : remoteStream ? (
-            /* Priority 2: WebRTC Live Screen / Camera Stream */
+            /* Priority 2: WebRTC Live Video Stream */
             <div className="relative w-full h-full bg-black">
               <video
                 key={remoteStream.id}
@@ -927,13 +1168,38 @@ export const PhoneStage: React.FC<PhoneStageProps> = ({
                 onLoadedMetadata={() => setVideoReady(true)}
                 onPlaying={() => setVideoReady(true)}
                 style={
-                  zoomScale !== 1
-                    ? { transform: `scale(${zoomScale})`, transformOrigin: 'center center' }
+                  mediaTransform || filterCssMap[cameraFilter]
+                    ? {
+                        transform: mediaTransform,
+                        transformOrigin: 'center center',
+                        filter: filterCssMap[cameraFilter],
+                      }
                     : undefined
                 }
                 className="w-full h-full object-contain bg-black pointer-events-none transition-transform duration-100"
               />
-              {!videoReady && (
+              {showGrid && (
+                <div className="pointer-events-none absolute inset-0 grid grid-cols-3 grid-rows-3 opacity-45">
+                  <div className="border-r border-b border-white/60" />
+                  <div className="border-r border-b border-white/60" />
+                  <div className="border-b border-white/60" />
+                  <div className="border-r border-b border-white/60" />
+                  <div className="border-r border-b border-white/60" />
+                  <div className="border-b border-white/60" />
+                  <div className="border-r border-white/60" />
+                  <div className="border-r border-white/60" />
+                  <div />
+                </div>
+              )}
+              {!videoReady && remoteFallbackFrameUrl ? (
+                <img
+                  ref={adbImgRef}
+                  src={remoteFallbackFrameUrl}
+                  alt="Encrypted WebSocket Fallback Mirror"
+                  draggable={false}
+                  className="absolute inset-0 w-full h-full object-contain bg-black pointer-events-none select-none"
+                />
+              ) : !videoReady ? (
                 <div className="absolute inset-0 flex flex-col items-center justify-center bg-slate-950/90 text-center p-6">
                   <MonitorSmartphone className="w-7 h-7 text-teal-400 mb-2" />
                   <p className="text-xs font-medium text-white">Negotiating live video frames...</p>
@@ -941,371 +1207,132 @@ export const PhoneStage: React.FC<PhoneStageProps> = ({
                     End-to-end encrypted WebRTC stream
                   </p>
                 </div>
-              )}
+              ) : null}
+            </div>
+          ) : remoteFallbackFrameUrl ? (
+            /* Priority 3: Encrypted WebSocket Media Relay Fallback (5G / Symmetric NAT without TURN) */
+            <div className="relative w-full h-full bg-black overflow-hidden">
+              <img
+                ref={adbImgRef}
+                src={remoteFallbackFrameUrl}
+                alt="Encrypted WebSocket Relay Mirror"
+                draggable={false}
+                style={
+                  zoomScale !== 1
+                    ? { transform: `scale(${zoomScale})`, transformOrigin: 'center center' }
+                    : undefined
+                }
+                className="w-full h-full object-contain bg-black pointer-events-none select-none transition-transform duration-100"
+              />
+              <div className="absolute bottom-2.5 left-1/2 -translate-x-1/2 px-2 py-0.5 rounded bg-black/75 text-[10px] text-teal-300 pointer-events-none">
+                E2EE WebSocket Relay Active
+              </div>
             </div>
           ) : (
-            /* Priority 3: Real-time Synchronized Mobile Companion Screen */
-            <div className="flex flex-col w-full h-full bg-gradient-to-b from-[#0E1719] via-[#111C20] to-[#0A1012]">
-              <div className="flex items-center justify-between px-5 pt-3 pb-1.5 text-[11px] font-medium text-slate-200 tabular-nums shrink-0">
-                <span>19:31</span>
-                {mobileOs === 'ios' ? (
-                  <div className="w-20 h-4 bg-black rounded-full border border-slate-800" />
-                ) : (
-                  <div className="w-2.5 h-2.5 bg-black rounded-full border border-slate-800" />
-                )}
-                <div className="flex items-center gap-1.5">
-                  <Wifi className="w-3 h-3 text-slate-200" />
-                  <span>{remotePeer?.batteryLevel ?? 94}%</span>
-                </div>
-              </div>
-
+            /* Honest Waiting Stage (No simulated fake phone OS) */
+            <div className="flex-1 flex flex-col items-center justify-center p-6 text-center bg-gradient-to-b from-[#0E1719] via-[#111C20] to-[#0A1012] gap-5">
               {activeCall && (
                 <button
                   type="button"
-                  onClick={() => {
-                    openAppFromDesktop('dialer');
-                    onOpenCallsView?.();
-                  }}
-                  className="mx-3 mb-1.5 px-3 py-1.5 rounded-xl bg-teal-600 text-white text-xs flex items-center justify-between shrink-0"
+                  onClick={() => onOpenCallsView?.()}
+                  className="w-full px-3 py-2 rounded-xl bg-teal-600 text-white text-xs flex items-center justify-between"
                 >
-                  <span className="font-medium truncate">
+                  <span className="font-medium truncate flex items-center gap-1.5">
+                    <Phone className="w-3.5 h-3.5" />
                     {activeCall.status === 'ringing' ? 'Incoming: ' : 'On Call: '}
                     {activeCall.callerName}
                   </span>
-                  <span className="font-mono text-[10px]">Handle</span>
+                  <span className="font-mono text-[10px]">Open</span>
                 </button>
               )}
 
-              {phoneLocked ? (
-                <div className="flex-1 flex flex-col items-center justify-between py-12 px-6 text-center">
-                  <div>
-                    <Lock className="w-5 h-5 mx-auto mb-3 text-slate-400" />
-                    <div className="text-4xl font-display font-semibold tracking-tight tabular-nums">
-                      19:31
-                    </div>
-                    <div className="text-xs text-slate-400 mt-1">Monday, Dec 7</div>
-                  </div>
+              <div className="w-12 h-12 rounded-2xl bg-teal-500/15 text-teal-400 flex items-center justify-center">
+                <MonitorSmartphone className="w-6 h-6" />
+              </div>
+
+              <div className="space-y-1.5">
+                <p className="text-sm font-semibold text-white">
+                  {isConnected
+                    ? `${remotePeer?.deviceName ?? 'Phone'} Paired`
+                    : 'Waiting for Live Screen Stream'}
+                </p>
+                <p className="text-xs text-slate-400 leading-relaxed max-w-[230px]">
+                  {isConnected
+                    ? 'Request screen share on your phone, or connect native Android for full touch control.'
+                    : 'Scan the QR code on your phone or connect over native Android / Bluetooth bridge.'}
+                </p>
+              </div>
+
+              <div className="w-full space-y-2">
+                {isConnected && (
                   <button
                     type="button"
-                    onClick={() => setPhoneLocked(false)}
-                    className="px-4 py-2 rounded-lg bg-white/10 hover:bg-white/20 text-xs font-medium transition-colors"
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onPointerUp={(e) => e.stopPropagation()}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onRequestMobileMirror?.('screen');
+                      showToast('Requested screen share on phone');
+                    }}
+                    className="w-full py-2.5 px-4 rounded-xl bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold inline-flex items-center justify-center gap-2 transition-colors focus-visible:outline-2 focus-visible:outline-teal-400"
                   >
-                    Click to Unlock
+                    <MonitorSmartphone className="w-4 h-4" />
+                    Request Live Screen Share
                   </button>
-                </div>
-              ) : (
-                <div className="flex-1 min-h-0 overflow-y-auto px-4 py-3 flex flex-col">
-                  {activeApp === 'home' && (
-                    <div className="flex-1 flex flex-col justify-between py-4 gap-4">
-                      <div className="my-auto text-center space-y-4 px-2">
-                        <div className="w-12 h-12 rounded-2xl bg-teal-500/15 text-teal-400 flex items-center justify-center mx-auto">
-                          <MonitorSmartphone className="w-6 h-6" />
-                        </div>
-                        <div className="space-y-1">
-                          <p className="text-sm font-semibold text-white">
-                            {isConnected
-                              ? `${remotePeer?.deviceName ?? 'Phone'} Connected`
-                              : 'Waiting for Phone'}
-                          </p>
-                          <p className="text-xs text-slate-400 leading-relaxed">
-                            {isConnected
-                              ? 'Tap below to show your live phone screen here.'
-                              : 'Scan the QR code on your phone to mirror and control.'}
-                          </p>
-                        </div>
+                )}
 
-                        <div className="space-y-2 pt-1">
-                          {isConnected && (
-                            <button
-                              type="button"
-                              onPointerDown={(e) => e.stopPropagation()}
-                              onPointerUp={(e) => {
-                                e.stopPropagation();
-                                onRequestMobileMirror?.('screen');
-                                showToast('Requested screen share on phone');
-                              }}
-                              className="w-full py-2.5 px-4 rounded-xl bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold inline-flex items-center justify-center gap-2 transition-colors"
-                            >
-                              <MonitorSmartphone className="w-4 h-4" />
-                              Show Live Phone Screen
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            onPointerDown={(e) => e.stopPropagation()}
-                            onPointerUp={(e) => {
-                              e.stopPropagation();
-                              onOpenAdbSetup?.();
-                            }}
-                            className="w-full py-2 px-3 rounded-xl bg-white/8 hover:bg-white/15 text-slate-200 text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-colors"
-                          >
-                            <Usb className="w-3.5 h-3.5 text-teal-400" />
-                            Full Android Control (USB / Wi-Fi)
-                          </button>
-                        </div>
-                      </div>
-
-                      <div className="grid grid-cols-4 gap-1.5 pt-2 border-t border-white/10">
-                        {[
-                          { id: 'notes' as const, label: 'Notes', icon: StickyNote },
-                          { id: 'files' as const, label: 'Files', icon: FolderOpen },
-                          { id: 'messages' as const, label: 'Alerts', icon: MessageSquare },
-                          { id: 'dialer' as const, label: 'Calls', icon: Phone },
-                        ].map((app) => {
-                          const Icon = app.icon;
-                          return (
-                            <button
-                              key={app.id}
-                              type="button"
-                              onClick={() => openAppFromDesktop(app.id)}
-                              className="flex flex-col items-center justify-center gap-1 py-2 rounded-xl bg-white/[0.04] hover:bg-white/[0.1] text-slate-300 transition-colors"
-                            >
-                              <Icon className="w-4 h-4 text-teal-400" />
-                              <span className="text-[10px]">{app.label}</span>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  )}
-
-                  {activeApp === 'notes' && (
-                    <div className="flex-1 flex flex-col">
-                      <div className="flex items-center justify-between pb-2 mb-2 border-b border-white/10">
-                        <button
-                          type="button"
-                          onClick={() => openAppFromDesktop('home')}
-                          className="text-xs text-teal-400 flex items-center gap-1"
-                        >
-                          <ArrowLeft className="w-3.5 h-3.5" />
-                          Home
-                        </button>
-                        <span className="text-xs font-medium">Notes</span>
-                        <button
-                          type="button"
-                          onClick={() => onPushClipboardText(noteDraft)}
-                          className="text-[11px] text-slate-300 hover:text-white flex items-center gap-1"
-                        >
-                          <Copy className="w-3 h-3" />
-                          Copy
-                        </button>
-                      </div>
-                      <textarea
-                        value={noteDraft}
-                        onChange={(e) => {
-                          const val = e.target.value;
-                          setNoteDraft(val);
-                          onSendEvent({
-                            kind: 'screen:sync',
-                            activeApp: 'notes',
-                            noteDraft: val,
-                            locked: phoneLocked,
-                            controlCenterOpen,
-                          });
-                        }}
-                        className="flex-1 w-full bg-transparent text-xs text-slate-100 leading-relaxed resize-none focus:outline-none"
-                        placeholder="Type directly with your keyboard..."
-                      />
-                    </div>
-                  )}
-
-                  {activeApp === 'messages' && (
-                    <div className="flex-1 flex flex-col">
-                      <div className="flex items-center justify-between pb-2 mb-2 border-b border-white/10">
-                        <button
-                          type="button"
-                          onClick={() => openAppFromDesktop('home')}
-                          className="text-xs text-teal-400 flex items-center gap-1"
-                        >
-                          <ArrowLeft className="w-3.5 h-3.5" />
-                          Home
-                        </button>
-                        <span className="text-xs font-medium">Messages</span>
-                        <span className="text-[11px] text-slate-400 tabular-nums">
-                          {visibleNotifications.length}
-                        </span>
-                      </div>
-                      <div className="space-y-2 overflow-y-auto flex-1">
-                        {visibleNotifications.length === 0 ? (
-                          <p className="text-xs text-slate-400 text-center py-8">
-                            No notifications yet
-                          </p>
-                        ) : (
-                          visibleNotifications.map((n) => (
-                            <div
-                              key={n.id}
-                              className="rounded-lg bg-white/5 border border-white/10 p-2.5"
-                            >
-                              <div className="text-[10px] text-slate-400">
-                                {n.app} · {n.sender}
-                              </div>
-                              <div className="text-xs text-slate-100 mt-0.5">{n.message}</div>
-                            </div>
-                          ))
-                        )}
-                      </div>
-                    </div>
-                  )}
-
-                  {activeApp === 'files' && (
-                    <div className="flex-1 flex flex-col">
-                      <div className="flex items-center justify-between pb-2 mb-2 border-b border-white/10">
-                        <button
-                          type="button"
-                          onClick={() => openAppFromDesktop('home')}
-                          className="text-xs text-teal-400 flex items-center gap-1"
-                        >
-                          <ArrowLeft className="w-3.5 h-3.5" />
-                          Home
-                        </button>
-                        <span className="text-xs font-medium">Direct Files</span>
-                        <span className="text-[11px] text-slate-400 tabular-nums">
-                          {latestFiles.length}
-                        </span>
-                      </div>
-                      <div className="space-y-2 overflow-y-auto flex-1">
-                        {latestFiles.length === 0 ? (
-                          <div className="text-center py-10 px-3">
-                            <UploadCloud className="w-6 h-6 mx-auto text-slate-500 mb-2" />
-                            <p className="text-xs text-slate-400">
-                              Drop any file directly onto this phone screen
-                            </p>
-                          </div>
-                        ) : (
-                          latestFiles.map((f) => (
-                            <div
-                              key={f.transferId}
-                              className="rounded-lg bg-white/5 border border-white/10 p-2 flex items-center justify-between gap-2"
-                            >
-                              <div className="min-w-0">
-                                <div className="text-xs text-slate-100 truncate">{f.name}</div>
-                                <div className="text-[10px] text-slate-400 tabular-nums">
-                                  {(f.size / 1024).toFixed(1)} KB · {f.status}
-                                </div>
-                              </div>
-                              {f.blobUrl && (
-                                <a
-                                  href={f.blobUrl}
-                                  download={f.name}
-                                  className="p-1.5 rounded bg-white/10 hover:bg-white/20 text-slate-200 shrink-0"
-                                >
-                                  {f.mimeType.startsWith('image/') ? (
-                                    <ImageIcon className="w-3.5 h-3.5" />
-                                  ) : (
-                                    <FileDown className="w-3.5 h-3.5" />
-                                  )}
-                                </a>
-                              )}
-                            </div>
-                          ))
-                        )}
-                      </div>
-                    </div>
-                  )}
-
-                  {activeApp === 'dialer' && (
-                    <div className="flex-1 flex flex-col justify-between py-2">
-                      <div className="flex items-center justify-between pb-2 border-b border-white/10">
-                        <button
-                          type="button"
-                          onClick={() => openAppFromDesktop('home')}
-                          className="text-xs text-teal-400 flex items-center gap-1"
-                        >
-                          <ArrowLeft className="w-3.5 h-3.5" />
-                          Home
-                        </button>
-                        <span className="text-xs font-medium">Phone</span>
-                        <span className="w-8" />
-                      </div>
-                      <div className="my-auto text-center px-2">
-                        <Phone className="w-8 h-8 mx-auto text-teal-400 mb-2" />
-                        <p className="text-sm font-medium">
-                          {activeCall ? activeCall.callerName : 'No Active Call'}
-                        </p>
-                        <p className="text-xs text-slate-400 mt-1">
-                          {activeCall
-                            ? `${activeCall.status} · ${activeCall.callerNumber}`
-                            : 'Open Calls & Alerts to dial or answer'}
-                        </p>
-                      </div>
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {controlCenterOpen && (
-                <div className="absolute inset-x-0 top-0 bg-slate-950/95 backdrop-blur-md border-b border-white/10 p-4 z-20">
-                  <div className="flex items-center justify-between mb-3">
-                    <span className="text-xs font-medium text-slate-200">
-                      {mobileOs === 'ios' ? 'Control Center' : 'Quick Settings'}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setControlCenterOpen(false)}
-                      className="text-xs text-teal-400 flex items-center gap-1"
-                    >
-                      <ChevronUp className="w-3.5 h-3.5" />
-                      Close
-                    </button>
-                  </div>
-                  <div className="grid grid-cols-2 gap-2 text-xs">
-                    <button
-                      type="button"
-                      onClick={() => triggerHardwareAction('rotate', 'Rotated')}
-                      className="p-2.5 rounded-lg bg-white/5 border border-white/10 flex items-center gap-2 hover:bg-white/10"
-                    >
-                      <RotateCw className="w-3.5 h-3.5 text-teal-400" />
-                      <span>Rotate</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => triggerHardwareAction('screenshot', 'Screenshot')}
-                      className="p-2.5 rounded-lg bg-white/5 border border-white/10 flex items-center gap-2 hover:bg-white/10"
-                    >
-                      <Camera className="w-3.5 h-3.5 text-teal-400" />
-                      <span>Screenshot</span>
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              {mobileOs === 'android' ? (
-                <div className="flex items-center justify-around py-2 border-t border-white/10 bg-black/40 shrink-0">
+                {onOpenSmartView && (
                   <button
                     type="button"
-                    onClick={() => triggerHardwareAction('back', 'Back')}
-                    className="p-1.5 text-slate-400 hover:text-white"
-                    aria-label="Back"
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onPointerUp={(e) => e.stopPropagation()}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onOpenSmartView();
+                    }}
+                    className="w-full py-2 px-3 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-colors focus-visible:outline-2 focus-visible:outline-teal-400"
                   >
-                    <ArrowLeft className="w-4 h-4" />
+                    <Cast className="w-3.5 h-3.5 text-teal-400" />
+                    {smartViewLabel || 'Connect via Smart View / Wireless Display'}
                   </button>
+                )}
+
+                {onConnectBluetooth && (
                   <button
                     type="button"
-                    onClick={() => triggerHardwareAction('home', 'Home')}
-                    className="p-1.5 text-slate-400 hover:text-white"
-                    aria-label="Home"
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onPointerUp={(e) => e.stopPropagation()}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onConnectBluetooth();
+                    }}
+                    className="w-full py-2 px-3 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-colors focus-visible:outline-2 focus-visible:outline-teal-400"
                   >
-                    <Circle className="w-3.5 h-3.5" />
+                    <Bluetooth className="w-3.5 h-3.5 text-teal-400" />
+                    {bluetoothDeviceName
+                      ? `Bluetooth: ${bluetoothDeviceName}`
+                      : 'Bluetooth Handshake & PAN'}
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => triggerHardwareAction('recents', 'Recents')}
-                    className="p-1.5 text-slate-400 hover:text-white"
-                    aria-label="Recents"
-                  >
-                    <Square className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              ) : (
-                <div className="flex items-center justify-center py-2 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => triggerHardwareAction('home', 'Home')}
-                    className="w-24 h-1 rounded-full bg-white/40 hover:bg-white/70 transition-colors"
-                    aria-label="Home Bar"
-                  />
-                </div>
-              )}
+                )}
+
+                <button
+                  type="button"
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onPointerUp={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onOpenAdbSetup?.();
+                  }}
+                  className="w-full py-2 px-3 rounded-xl bg-white/5 hover:bg-white/10 text-slate-300 text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-colors focus-visible:outline-2 focus-visible:outline-teal-400"
+                >
+                  <Usb className="w-3.5 h-3.5 text-teal-400" />
+                  Native Android Bridge Setup
+                </button>
+              </div>
+
+              <p className="text-[11px] text-slate-500">
+                Drop any file onto this frame to transfer directly.
+              </p>
             </div>
           )}
 
@@ -1369,17 +1396,23 @@ export const PhoneStage: React.FC<PhoneStageProps> = ({
                     />
                   )}
                   {last && (
-                    <circle
-                      cx={last.x * 100}
-                      cy={last.y * 100}
-                      r="1.8"
-                      fill="#FBBF24"
-                      opacity="0.95"
-                    />
+                    <circle cx={last.x * 100} cy={last.y * 100} r="1.8" fill="#FBBF24" opacity="0.95" />
                   )}
                 </g>
               );
             })}
+            {[...whiteboardStrokes, ...(activeDrawStroke ? [activeDrawStroke] : [])].map((stroke) => (
+              <polyline
+                key={stroke.id}
+                fill="none"
+                stroke={stroke.color}
+                strokeWidth="1.4"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                points={stroke.points.map((p) => `${p.x * 100},${p.y * 100}`).join(' ')}
+                opacity="0.92"
+              />
+            ))}
           </svg>
 
           {toastMsg && (
@@ -1392,9 +1425,7 @@ export const PhoneStage: React.FC<PhoneStageProps> = ({
             <div className="absolute inset-0 bg-teal-600/25 backdrop-blur-xs border-2 border-dashed border-teal-400 rounded-[2rem] flex flex-col items-center justify-center p-6 text-center z-50">
               <UploadCloud className="w-10 h-10 text-teal-300 mb-2" />
               <p className="text-sm font-medium text-white">Drop to Send Directly</p>
-              <p className="text-xs text-teal-100 mt-1">
-                Device-to-device · AES-256-GCM
-              </p>
+              <p className="text-xs text-teal-100 mt-1">Device-to-device · AES-256-GCM</p>
             </div>
           )}
         </div>
@@ -1405,31 +1436,26 @@ export const PhoneStage: React.FC<PhoneStageProps> = ({
         <button
           type="button"
           onClick={() => triggerHardwareAction('back', 'Back')}
-          className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#12191C] hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 transition-colors whitespace-nowrap"
+          className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#12191C] hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 inline-flex items-center gap-1 transition-colors whitespace-nowrap"
         >
+          <ArrowLeft className="w-3.5 h-3.5" />
           Back
         </button>
         <button
           type="button"
           onClick={() => triggerHardwareAction('home', 'Home')}
-          className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#12191C] hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 transition-colors whitespace-nowrap"
+          className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#12191C] hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 inline-flex items-center gap-1 transition-colors whitespace-nowrap"
         >
+          <Circle className="w-3 h-3" />
           Home
         </button>
         <button
           type="button"
           onClick={() => triggerHardwareAction('recents', 'Recents')}
-          className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#12191C] hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 transition-colors whitespace-nowrap"
+          className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#12191C] hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 inline-flex items-center gap-1 transition-colors whitespace-nowrap"
         >
+          <Square className="w-3 h-3" />
           Recents
-        </button>
-        <button
-          type="button"
-          onClick={() => triggerHardwareAction('control-center', 'Quick Panel')}
-          className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#12191C] hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 flex items-center gap-1.5 transition-colors whitespace-nowrap"
-        >
-          <SlidersHorizontal className="w-3.5 h-3.5" />
-          Panel
         </button>
         <button
           type="button"
@@ -1442,7 +1468,7 @@ export const PhoneStage: React.FC<PhoneStageProps> = ({
         <button
           type="button"
           onClick={() => triggerHardwareAction('vol-down', 'Volume -')}
-          className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#12191C] hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200"
+          className="min-w-[32px] min-h-[32px] flex items-center justify-center rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#12191C] hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200"
           aria-label="Volume Down"
         >
           <Volume1 className="w-3.5 h-3.5" />
@@ -1450,7 +1476,7 @@ export const PhoneStage: React.FC<PhoneStageProps> = ({
         <button
           type="button"
           onClick={() => triggerHardwareAction('vol-up', 'Volume +')}
-          className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#12191C] hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200"
+          className="min-w-[32px] min-h-[32px] flex items-center justify-center rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#12191C] hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200"
           aria-label="Volume Up"
         >
           <Volume2 className="w-3.5 h-3.5" />
