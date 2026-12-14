@@ -2210,6 +2210,7 @@ async function startServer() {
       'android-localdesk/README.md',
       'android-localdesk/settings.gradle.kts',
       'android-localdesk/build.gradle.kts',
+      'android-localdesk/gradle.properties',
       'android-localdesk/gradle/wrapper/gradle-wrapper.properties',
       'android-localdesk/app/build.gradle.kts',
       'android-localdesk/app/src/main/AndroidManifest.xml',

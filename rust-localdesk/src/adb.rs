@@ -792,7 +792,8 @@ pub async fn desktop_input_handler(
     let dy = body.dy.unwrap_or(0.0).clamp(-400.0, 400.0).round() as i32;
     let right_btn = body.button.as_deref() == Some("right");
 
-    let res: Result<(), String> = if cfg!(target_os = "linux") {
+    let res: Result<(), String> = async {
+        if cfg!(target_os = "linux") {
         match action {
             "move" | "click" => {
                 if body.x.is_some() || body.y.is_some() {
@@ -1081,7 +1082,8 @@ pub async fn desktop_input_handler(
         }
     } else {
         Err("Unsupported OS platform".to_string())
-    };
+    }
+    }.await;
 
     match res {
         Ok(()) => (StatusCode::OK, Json(json!({ "ok": true }))),
